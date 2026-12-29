@@ -64,7 +64,10 @@ HOME = kb([[("👤 پروفایل من","profile"),("🔎 پیدا کردن آد
 async def db():
     global pool
     if pool is None:
-        pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5, command_timeout=30)
+        pool = await asyncpg.create_pool(
+            DATABASE_URL, min_size=1, max_size=5, command_timeout=30,
+            timeout=15, server_settings={"application_name": "hamraz_bot"}
+        )
         async with pool.acquire() as c:
             await c.execute(SCHEMA)
     return pool
@@ -311,23 +314,58 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("DELETE FROM blocks WHERE blocker=$1 AND blocked=$2",tg,int(data.split(":")[1]))
         await q.message.reply_text("رفع بلاک انجام شد.")
     elif data.startswith("request:"):
-        other=int(data.split(":")[1])
+        try:
+            other=int(data.split(":")[1])
+        except (ValueError, IndexError):
+            await q.message.reply_text("این درخواست معتبر نیست."); return
+        if other == tg:
+            await q.message.reply_text("نمی‌تونی برای خودت درخواست بفرستی."); return
+        target=await p.fetchrow("SELECT tg_id FROM users WHERE tg_id=$1 AND alias IS NOT NULL AND hidden=false",other)
+        if not target:
+            await q.message.reply_text("این پروفایل دیگه در دسترس نیست."); return
+        blocked=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
+        if blocked:
+            await q.message.reply_text("امکان ارسال درخواست به این کاربر وجود نداره."); return
+        active=await p.fetchval("SELECT EXISTS(SELECT 1 FROM chats WHERE active=true AND ((user1=$1 AND user2=$2) OR (user1=$2 AND user2=$1)))",tg,other)
+        if active:
+            await q.message.reply_text("شما در حال حاضر با هم چت فعالی دارید."); return
         exists=await p.fetchval("SELECT EXISTS(SELECT 1 FROM requests WHERE sender=$1 AND receiver=$2 AND status='pending')",tg,other)
-        if exists: await q.message.reply_text("درخواستت قبلاً فرستاده شده."); return
+        if exists:
+            await q.message.reply_text("درخواستت قبلاً فرستاده شده."); return
         await p.execute("INSERT INTO requests(sender,receiver) VALUES($1,$2) ON CONFLICT(sender,receiver) DO UPDATE SET status='pending',created_at=now()",tg,other)
         await q.message.reply_text("درخواست چت فرستاده شد 🌙")
         try:
             await context.bot.send_message(other,"💬 یک درخواست چت ناشناس داری.",reply_markup=kb([[("مشاهده درخواست‌ها","requests")]]))
-        except Exception: pass
+        except Exception:
+            log.warning("Could not notify request recipient %s", other)
     elif data.startswith("accept:"):
-        rid=int(data.split(":")[1]); r=await p.fetchrow("SELECT * FROM requests WHERE id=$1 AND receiver=$2 AND status='pending'",rid,tg)
-        if not r: await q.message.reply_text("درخواست معتبر نیست."); return
-        await p.execute("UPDATE requests SET status='accepted' WHERE id=$1",rid)
-        await p.execute("INSERT INTO chats(user1,user2) VALUES($1,$2)",r["sender"],tg)
-        a=await get_user(r["sender"]); b=await get_user(tg)
+        try:
+            rid=int(data.split(":")[1])
+        except (ValueError, IndexError):
+            await q.message.reply_text("این درخواست معتبر نیست."); return
+        sender_id=None
+        async with p.acquire() as conn:
+            async with conn.transaction():
+                r=await conn.fetchrow("SELECT * FROM requests WHERE id=$1 AND receiver=$2 AND status='pending' FOR UPDATE",rid,tg)
+                if r:
+                    active=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM chats WHERE active=true AND (user1 IN ($1,$2) OR user2 IN ($1,$2)))",tg,r["sender"])
+                    blocked=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,r["sender"])
+                    if active or blocked:
+                        await conn.execute("UPDATE requests SET status='declined' WHERE id=$1",rid)
+                        r=None
+                    else:
+                        await conn.execute("UPDATE requests SET status='accepted' WHERE id=$1",rid)
+                        await conn.execute("INSERT INTO chats(user1,user2) VALUES($1,$2)",r["sender"],tg)
+                        sender_id=r["sender"]
+        if not r:
+            await q.message.reply_text("درخواست معتبر نیست یا یکی از شما در چت دیگری است."); return
+        a=await get_user(sender_id); b=await get_user(tg)
         await q.message.reply_text("چت شروع شد. پیام‌هات از طریق همراز ردوبدل می‌شن.")
-        for uid,other in [(tg,a["alias"]),(r["sender"],b["alias"])]:
-            await context.bot.send_message(uid,f"🌙 درخواست پذیرفته شد. الان با «{esc(other)}» در ارتباطی. پیام بفرست؛ برای پایان /end رو بزن.",parse_mode=ParseMode.HTML)
+        for uid,other_alias in [(tg,a["alias"]),(sender_id,b["alias"])]:
+            try:
+                await context.bot.send_message(uid,f"🌙 درخواست پذیرفته شد. الان با «{esc(other_alias)}» در ارتباطی. پیام بفرست؛ برای پایان /end رو بزن.",parse_mode=ParseMode.HTML)
+            except Exception:
+                log.warning("Could not notify chat participant %s", uid)
     elif data.startswith("decline:"):
         rid=int(data.split(":")[1]); await p.execute("UPDATE requests SET status='declined' WHERE id=$1 AND receiver=$2",rid,tg)
         await q.message.reply_text("درخواست رد شد.")
@@ -350,32 +388,37 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.pop("skip_relay", False):
         return
+    message=update.effective_message
+    if not message or not update.effective_user:
+        return
     tg=update.effective_user.id; u=await get_user(tg)
-    if not u or not u["alias"] or u["state"]: return
+    if not u or not u["alias"] or u["state"]:
+        return
     p=await db()
     chat=await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
     if not chat:
-        if update.message:
-            await update.message.reply_text("هنوز وارد چتی نشدی. از منوی همراز «پیدا کردن آدم‌ها» رو انتخاب کن.", reply_markup=HOME)
+        await message.reply_text("هنوز وارد چتی نشدی. از منوی همراز «پیدا کردن آدم‌ها» رو انتخاب کن.", reply_markup=HOME)
         return
     other=chat["user2"] if chat["user1"]==tg else chat["user1"]
     blocked=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
     if blocked:
         await p.execute("UPDATE chats SET active=false WHERE id=$1",chat["id"])
-        await update.message.reply_text("این گفتگو در دسترس نیست."); return
+        await message.reply_text("این گفتگو در دسترس نیست.")
+        return
     try:
-        if update.message.text:
-            await context.bot.send_message(other,f"💬 <b>{esc(u['alias'])}:</b> {esc(update.message.text[:3000])}",parse_mode=ParseMode.HTML)
-        elif update.message.photo:
-            await context.bot.send_photo(other,update.message.photo[-1].file_id,caption=f"از طرف {esc(u['alias'])}")
-        elif update.message.voice:
-            await context.bot.send_voice(other,update.message.voice.file_id)
-        elif update.message.video:
-            await context.bot.send_video(other,update.message.video.file_id)
+        if message.text:
+            await context.bot.send_message(other,f"💬 <b>{esc(u['alias'])}:</b> {esc(message.text[:3000])}",parse_mode=ParseMode.HTML)
+        elif message.photo:
+            await context.bot.send_photo(other,message.photo[-1].file_id,caption=f"از طرف {esc(u['alias'])}")
+        elif message.voice:
+            await context.bot.send_voice(other,message.voice.file_id)
+        elif message.video:
+            await context.bot.send_video(other,message.video.file_id)
         else:
-            await update.message.reply_text("این نوع پیام فعلاً پشتیبانی نمی‌شه.")
+            await message.reply_text("این نوع پیام فعلاً پشتیبانی نمی‌شه.")
     except Exception:
-        await update.message.reply_text("ارسال پیام انجام نشد؛ ممکنه طرف مقابل ربات رو متوقف کرده باشه.")
+        log.exception("Relay failed from user %s to %s",tg,other)
+        await message.reply_text("ارسال پیام انجام نشد؛ ممکنه طرف مقابل ربات رو متوقف کرده باشه.")
 
 async def end_chat(update, context):
     tg=update.effective_user.id; p=await db()
