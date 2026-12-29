@@ -1,4 +1,4 @@
-const API = (token, method) => \`https://api.telegram.org/bot\${token}/\${method}\`;
+const API = (token, method) => `https://api.telegram.org/bot${token}/${method}`;
 const esc = (s = "") => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const token = () => crypto.randomUUID().replace(/-/g, "");
 const kb = rows => ({ inline_keyboard: rows.map(row => row.map(([text, callback_data]) => ({ text, callback_data }))) });
@@ -26,7 +26,7 @@ async function ensure(env,id) {
 }
 const setState = (env,id,state,data="") => env.DB.prepare("UPDATE users SET state=?,state_data=? WHERE tg_id=?").bind(state,data,id).run();
 const profileText = u => u?.alias
-  ? \`👤 <b>\${esc(u.alias)}</b>\\n🎂 سن: \${u.age || "ثبت نشده"}\\n📍 شهر: \${esc(u.city || "ثبت نشده")}\\n📝 درباره من: \${esc(u.bio || "—")}\\n✨ علایق: \${esc(u.interests || "—")}\\n👥 جنسیت: \${esc(u.gender || "نمایش داده نمی‌شود")}\`
+  ? `👤 <b>${esc(u.alias)}</b>\n🎂 سن: ${u.age || "ثبت نشده"}\n📍 شهر: ${esc(u.city || "ثبت نشده")}\n📝 درباره من: ${esc(u.bio || "—")}\n✨ علایق: ${esc(u.interests || "—")}\n👥 جنسیت: ${esc(u.gender || "نمایش داده نمی‌شود")}`
   : "هنوز پروفایلت کامل نیست.";
 
 async function start(env, chatId, from, arg) {
@@ -43,20 +43,20 @@ async function start(env, chatId, from, arg) {
   }
   if (!u.alias) {
     await setState(env,from.id,"set_alias");
-    return send(env,chatId,"به همراز خوش اومدی 🌙\\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.");
+    return send(env,chatId,"به همراز خوش اومدی 🌙\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.");
   }
   return send(env,chatId,"به همراز خوش برگشتی 🌙", {reply_markup:HOME});
 }
 
 async function discover(env,chatId,fromId) {
-  const rows = await env.DB.prepare(\`SELECT u.* FROM users u WHERE u.tg_id<>? AND u.alias IS NOT NULL AND u.hidden=0
+  const rows = await env.DB.prepare(`SELECT u.* FROM users u WHERE u.tg_id<>? AND u.alias IS NOT NULL AND u.hidden=0
     AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=u.tg_id) OR (b.blocker=u.tg_id AND b.blocked=?))
     AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.active=1 AND ((c.user1=? AND c.user2=u.tg_id) OR (c.user2=? AND c.user1=u.tg_id)))
-    ORDER BY u.online_at DESC LIMIT 10\`).bind(fromId,fromId,fromId,fromId,fromId).all();
+    ORDER BY u.online_at DESC LIMIT 10`).bind(fromId,fromId,fromId,fromId,fromId).all();
   if (!rows.results.length) return send(env,chatId,"فعلاً کسی برای آشنایی پیدا نشد. بعداً دوباره سر بزن.",{reply_markup:HOME});
   for (const u of rows.results) {
-    const caption = \`👤 <b>\${esc(u.alias)}</b>\\nسن: \${u.age || "—"} | شهر: \${esc(u.city || "—")}\\n\${esc(u.bio || "")}\\n✨ \${esc(u.interests || "")}\`;
-    const markup = kb([[["💬 درخواست چت",\`request:\${u.tg_id}\`],["🚩 گزارش",\`report:\${u.tg_id}\`]]]);
+    const caption = `👤 <b>${esc(u.alias)}</b>\nسن: ${u.age || "—"} | شهر: ${esc(u.city || "—")}\n${esc(u.bio || "")}\n✨ ${esc(u.interests || "")}`;
+    const markup = kb([[["💬 درخواست چت",`request:${u.tg_id}`],["🚩 گزارش",`report:${u.tg_id}`]]]);
     if (u.photo_id) await tg(env,"sendPhoto",{chat_id:chatId,photo:u.photo_id,caption,parse_mode:"HTML",reply_markup:markup});
     else await send(env,chatId,caption,{parse_mode:"HTML",reply_markup:markup});
   }
@@ -65,18 +65,18 @@ async function discover(env,chatId,fromId) {
 async function showRequests(env,chatId,id) {
   const rows = await env.DB.prepare("SELECT r.id,u.alias,u.age,u.city FROM requests r JOIN users u ON u.tg_id=r.sender WHERE r.receiver=? AND r.status='pending' ORDER BY r.created_at DESC LIMIT 20").bind(id).all();
   if (!rows.results.length) return send(env,chatId,"درخواست چت جدیدی نداری.",{reply_markup:HOME});
-  for (const r of rows.results) await send(env,chatId,\`💬 درخواست از \${esc(r.alias)} | \${r.age || "—"} | \${esc(r.city || "—")}\`,{parse_mode:"HTML",reply_markup:kb([[["قبول",\`accept:\${r.id}\`],["رد",\`decline:\${r.id}\`]]])});
+  for (const r of rows.results) await send(env,chatId,`💬 درخواست از ${esc(r.alias)} | ${r.age || "—"} | ${esc(r.city || "—")}`,{parse_mode:"HTML",reply_markup:kb([[["قبول",`accept:${r.id}`],["رد",`decline:${r.id}`]]])});
 }
 
 async function showInbox(env,chatId,id) {
   const rows = await env.DB.prepare("SELECT id,body,status FROM inbox WHERE owner=? ORDER BY id DESC LIMIT 15").bind(id).all();
   if (!rows.results.length) return send(env,chatId,"صندوقت خالیه.",{reply_markup:HOME});
-  for (const r of rows.results) await send(env,chatId,\`💌 \${esc((r.body||"").slice(0,700))}\\nوضعیت: \${r.status}\`,{parse_mode:"HTML",reply_markup:kb([[["پاسخ",\`replyin:\${r.id}\`],["بلاک فرستنده",\`blockin:\${r.id}\`]]])});
+  for (const r of rows.results) await send(env,chatId,`💌 ${esc((r.body||"").slice(0,700))}\nوضعیت: ${r.status}`,{parse_mode:"HTML",reply_markup:kb([[["پاسخ",`replyin:${r.id}`],["بلاک فرستنده",`blockin:${r.id}`]]])});
 }
 
 async function sendAnon(env,owner,sender,body) {
   const r = await env.DB.prepare("INSERT INTO inbox(owner,sender,body,status,created_at) VALUES(?,?,?,'new',?)").bind(owner,sender,body,Date.now()).run();
-  await send(env,owner,\`💌 پیام ناشناس جدید برای تو:\\n\\n\${esc(body.slice(0,3000))}\`,{parse_mode:"HTML",reply_markup:kb([[["↩️ پاسخ دادن",\`replyin:\${r.meta.last_row_id}\`],["🚫 بلاک فرستنده",\`blockin:\${r.meta.last_row_id}\`]]])});
+  await send(env,owner,`💌 پیام ناشناس جدید برای تو:\n\n${esc(body.slice(0,3000))}`,{parse_mode:"HTML",reply_markup:kb([[["↩️ پاسخ دادن",`replyin:${r.meta.last_row_id}`],["🚫 بلاک فرستنده",`blockin:${r.meta.last_row_id}`]]])});
 }
 
 async function onMessage(env,m) {
@@ -131,7 +131,7 @@ async function onMessage(env,m) {
     await env.DB.prepare("UPDATE users SET state='',state_data='' WHERE tg_id=?").bind(id).run();
     if (!item) return send(env,chatId,"این پیام دیگه در دسترس نیست.",{reply_markup:HOME});
     await env.DB.prepare("UPDATE inbox SET status='replied' WHERE id=?").bind(inboxId).run();
-    await send(env,item.sender,\`✉️ پاسخ ناشناس:\\n\\n\${esc(text.slice(0,3000))}\`,{parse_mode:"HTML"});
+    await send(env,item.sender,`✉️ پاسخ ناشناس:\n\n${esc(text.slice(0,3000))}`,{parse_mode:"HTML"});
     return send(env,chatId,"پاسخت به‌صورت ناشناس فرستاده شد.",{reply_markup:HOME});
   }
   if (state.startsWith("report:")) {
@@ -151,8 +151,8 @@ async function relay(env,m,u) {
     await env.DB.prepare("UPDATE chats SET active=0 WHERE id=?").bind(chat.id).run();
     return send(env,m.chat.id,"این گفتگو در دسترس نیست.");
   }
-  if (m.text) return send(env,other,\`💬 <b>\${esc(u.alias)}:</b> \${esc(m.text.slice(0,3000))}\`,{parse_mode:"HTML"});
-  if (m.photo) return tg(env,"sendPhoto",{chat_id:other,photo:m.photo[m.photo.length-1].file_id,caption:\`از طرف \${esc(u.alias)}\`});
+  if (m.text) return send(env,other,`💬 <b>${esc(u.alias)}:</b> ${esc(m.text.slice(0,3000))}`,{parse_mode:"HTML"});
+  if (m.photo) return tg(env,"sendPhoto",{chat_id:other,photo:m.photo[m.photo.length-1].file_id,caption:`از طرف ${esc(u.alias)}`});
   if (m.voice) return tg(env,"sendVoice",{chat_id:other,voice:m.voice.file_id});
   if (m.video) return tg(env,"sendVideo",{chat_id:other,video:m.video.file_id});
   return send(env,m.chat.id,"این نوع پیام فعلاً پشتیبانی نمی‌شه.");
@@ -182,7 +182,7 @@ async function onCallback(env,q) {
   if (data==="discover") return discover(env,chatId,id);
   if (data==="requests") return showRequests(env,chatId,id);
   if (data==="inbox") return showInbox(env,chatId,id);
-  if (data==="mylink") return send(env,chatId,\`🔗 لینک ناشناس تو:\\nhttps://t.me/\${env.BOT_USERNAME}?start=\${u.link_token}\\n\\nهرکس بازش کنه می‌تونه بدون نمایش هویتش برات پیام بذاره.\`);
+  if (data==="mylink") return send(env,chatId,`🔗 لینک ناشناس تو:\nhttps://t.me/${env.BOT_USERNAME}?start=${u.link_token}\n\nهرکس بازش کنه می‌تونه بدون نمایش هویتش برات پیام بذاره.`);
   if (data==="settings") return send(env,chatId,"⚙️ تنظیمات حریم خصوصی",{reply_markup:kb([[["🙈 مخفی/نمایان کردن پروفایل","togglehidden"]],[["🚫 کاربران بلاک‌شده","blocked"],["🗑 حذف حساب","deleteconfirm"]],[["🏠 منو","home"]]])});
   if (data==="togglehidden") {
     await env.DB.prepare("UPDATE users SET hidden=1-hidden WHERE tg_id=?").bind(id).run();
@@ -197,7 +197,7 @@ async function onCallback(env,q) {
   if (data==="blocked") {
     const rows=await env.DB.prepare("SELECT u.tg_id,u.alias FROM blocks b JOIN users u ON u.tg_id=b.blocked WHERE b.blocker=?").bind(id).all();
     if (!rows.results.length) return send(env,chatId,"لیست بلاک خالیه.");
-    for (const b of rows.results) await send(env,chatId,esc(b.alias||"کاربر"),{parse_mode:"HTML",reply_markup:kb([[["رفع بلاک",\`unblock:\${b.tg_id}\`]]])});
+    for (const b of rows.results) await send(env,chatId,esc(b.alias||"کاربر"),{parse_mode:"HTML",reply_markup:kb([[["رفع بلاک",`unblock:${b.tg_id}`]]])});
     return;
   }
   if (data.startsWith("unblock:")) {
@@ -223,8 +223,8 @@ async function onCallback(env,q) {
     await env.DB.prepare("UPDATE requests SET status='accepted' WHERE id=?").bind(rid).run();
     await env.DB.prepare("INSERT INTO chats(user1,user2,active,created_at) VALUES(?,?,1,?)").bind(r.sender,id,Date.now()).run();
     const a=await user(env,r.sender), b=await user(env,id);
-    await send(env,chatId,\`چت شروع شد. الان با «\${esc(a.alias)}» در ارتباطی. پیام بفرست؛ برای پایان /end رو بزن.\`,{parse_mode:"HTML"});
-    return send(env,r.sender,\`درخواست پذیرفته شد. الان با «\${esc(b.alias)}» در ارتباطی. پیام بفرست؛ برای پایان /end رو بزن.\`,{parse_mode:"HTML"});
+    await send(env,chatId,`چت شروع شد. الان با «${esc(a.alias)}» در ارتباطی. پیام بفرست؛ برای پایان /end رو بزن.`,{parse_mode:"HTML"});
+    return send(env,r.sender,`درخواست پذیرفته شد. الان با «${esc(b.alias)}» در ارتباطی. پیام بفرست؛ برای پایان /end رو بزن.`,{parse_mode:"HTML"});
   }
   if (data.startsWith("decline:")) {
     await env.DB.prepare("UPDATE requests SET status='declined' WHERE id=? AND receiver=?").bind(Number(data.split(":")[1]),id).run();
