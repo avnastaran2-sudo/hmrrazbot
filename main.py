@@ -137,6 +137,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await ensure_user(tg)
     u = await get_user(tg)
     state = u["state"]
+    context.user_data["skip_relay"] = bool(state)
     value = (update.message.text or "").strip()
     if not value:
         return
@@ -213,6 +214,7 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await ensure_user(tg)
     u = await get_user(tg)
     if u and u["state"] == "edit_photo":
+        context.user_data["skip_relay"] = True
         p = await db()
         await p.execute("UPDATE users SET photo_id=$2,state='' WHERE tg_id=$1", tg, update.message.photo[-1].file_id)
         await update.message.reply_text("عکس پروفایلت ذخیره شد.", reply_markup=HOME)
@@ -346,6 +348,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("این گزینه فعلاً در دسترس نیست.")
 
 async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data.pop("skip_relay", False):
+        return
     tg=update.effective_user.id; u=await get_user(tg)
     if not u or not u["alias"] or u["state"]: return
     p=await db()
