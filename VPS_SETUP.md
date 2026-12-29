@@ -4,7 +4,7 @@
 
 ## حداقل محیط پیشنهادی
 - Ubuntu 22.04 یا 24.04
-- Python 3.11 یا جدیدتر
+- Python 3.10 یا جدیدتر
 - PostgreSQL 14 یا جدیدتر
 - حداقل 1 GB RAM (برای شروع؛ 2 GB راحت‌تر است)
 - دسترسی خروجی HTTPS به `api.telegram.org`
@@ -21,7 +21,7 @@ sudo -u postgres psql
 ```sql
 CREATE USER hamraz_user WITH PASSWORD 'REPLACE_WITH_A_LONG_RANDOM_PASSWORD';
 CREATE DATABASE hamraz OWNER hamraz_user;
-\\q
+\q
 ```
 
 ## 2) دریافت کد
