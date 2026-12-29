@@ -1,6 +1,6 @@
 # همراز | Hamraz Telegram Bot
 
-نسخهٔ فعلی برای استقرار روی **Vercel + Turso** آماده شده است. ربات از Telegram Webhook استفاده می‌کند و برای اجرای هر پیام به سرور polling دائمی نیاز ندارد.
+نسخهٔ پیشنهادی استقرار: **Cloudflare Workers + D1 (پلن رایگان)**. ربات با Telegram Webhook کار می‌کند و نیازی به سرور polling همیشه‌روشن ندارد.
 
 ## قابلیت‌های موجود در کد
 - ساخت و ویرایش پروفایل با نام مستعار، سن، شهر، بیو، علایق و عکس
@@ -9,20 +9,26 @@
 - لینک ناشناس اختصاصی، صندوق پیام و پاسخ ناشناس
 - بلاک، گزارش، مخفی‌کردن پروفایل و حذف حساب
 
-## فایل‌های استقرار
+## فایل‌های اصلی
 - `worker.js`: منطق ربات و Telegram Webhook
-- `api/telegram.js`: ورودی Vercel و اتصال SQLite سازگار با Turso
-- `package.json`: وابستگی‌های پروژه
-- `vercel.json`: تنظیمات Function
-- `schema.sql`: نسخهٔ مرجع ساختار دیتابیس
-- `VERCEL_TURSO_SETUP.md`: راهنمای Deploy و اتصال تلگرام
+- `schema.sql`: ساختار دیتابیس D1
+- `wrangler.toml`: تنظیمات Worker و اتصال D1
+- `CLOUDFLARE_SETUP.md`: راهنمای راه‌اندازی
 
 ## راه‌اندازی
-راهنمای کامل در [VERCEL_TURSO_SETUP.md](VERCEL_TURSO_SETUP.md) است. متغیرهای `BOT_TOKEN`، `BOT_USERNAME`، `WEBHOOK_SECRET`، `TURSO_DATABASE_URL` و `TURSO_AUTH_TOKEN` باید در تنظیمات پروژه Vercel تعریف شوند.
+مراحل کامل در [CLOUDFLARE_SETUP.md](CLOUDFLARE_SETUP.md) است:
+1. ساخت دیتابیس D1 با نام `hmrraz-db` و اجرای `schema.sql`
+2. جایگزین‌کردن شناسهٔ واقعی دیتابیس در `wrangler.toml`
+3. اتصال مخزن GitHub به Cloudflare Workers و Deploy
+4. تعریف Secrets و متغیرهای `BOT_TOKEN`، `BOT_USERNAME` و `WEBHOOK_SECRET`
+5. تنظیم Telegram Webhook
 
-**توکن BotFather و توکن دیتابیس را هرگز در GitHub یا چت ارسال نکن.**
+**توکن BotFather و Secretها را هرگز در GitHub یا چت ارسال نکن.**
 
-## وضعیت
-فایل‌های لازم برای Vercel و Turso به مخزن اضافه شده‌اند. هنوز پروژه در حساب‌های Vercel و Turso کاربر Deploy نشده و Webhook تلگرام تنظیم نشده است. فیلترهای پیشرفته و پنل مدیریت کامل نیز هنوز در کد پیاده‌سازی نشده‌اند.
+## سهمیهٔ رایگان و محدودیت‌ها
+Workers Free تا ۱۰۰٬۰۰۰ درخواست در روز دارد. D1 نیز سهمیه‌های جداگانهٔ خواندن، نوشتن و فضای ذخیره‌سازی دارد؛ جزئیات و محدودیت‌ها در راهنمای Cloudflare آمده است. رایگان‌بودن به معنی ظرفیت نامحدود نیست.
 
-فایل‌های Cloudflare قدیمی‌اند و برای استقرار جدید لازم نیستند.
+## وضعیت فعلی
+فایل Worker و ساختار دیتابیس در مخزن موجودند، اما هنوز Deploy و به حساب Cloudflare یا ربات تلگرام وصل نشده‌اند. برای فعال‌سازی باید دیتابیس D1 و Secrets در حساب صاحب ربات تنظیم شوند. فیلترهای پیشرفته و پنل مدیریت کامل هنوز پیاده‌سازی نشده‌اند.
+
+فایل‌های `api/telegram.js`، `package.json`، `vercel.json` و `VERCEL_TURSO_SETUP.md` مربوط به مسیر آزمایشی Vercel هستند و برای استقرار Cloudflare لازم نیستند.
