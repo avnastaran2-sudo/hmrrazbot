@@ -1,0 +1,19 @@
+[Unit]
+Description=Hamraz Telegram Bot
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hamraz
+Group=hamraz
+WorkingDirectory=/opt/hamraz
+EnvironmentFile=/opt/hamraz/.env
+ExecStart=/opt/hamraz/.venv/bin/python /opt/hamraz/main.py
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
