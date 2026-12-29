@@ -3,9 +3,9 @@ const esc = (s = "") => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"
 const token = () => crypto.randomUUID().replace(/-/g, "");
 const kb = rows => ({ inline_keyboard: rows.map(row => row.map(([text, callback_data]) => ({ text, callback_data }))) });
 const HOME = kb([
-  [{text:"👤 پروفایل من",callback_data:"profile"},{text:"🔎 پیدا کردن آدم‌ها",callback_data:"discover"}],
-  [{text:"💌 درخواست‌های چت",callback_data:"requests"},{text:"📥 صندوق پیام",callback_data:"inbox"}],
-  [{text:"🔗 لینک ناشناس من",callback_data:"mylink"},{text:"⚙️ تنظیمات",callback_data:"settings"}]
+  [["👤 پروفایل من","profile"],["🔎 پیدا کردن آدم‌ها","discover"]],
+  [["💌 درخواست‌های چت","requests"],["📥 صندوق پیام","inbox"]],
+  [["🔗 لینک ناشناس من","mylink"],["⚙️ تنظیمات","settings"]]
 ]);
 
 async function tg(env, method, body) {
