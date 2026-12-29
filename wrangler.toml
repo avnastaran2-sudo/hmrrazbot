@@ -1,0 +1,8 @@
+name = "hmrrazbot"
+main = "worker.js"
+compatibility_date = "2026-12-29"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hmrraz-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
