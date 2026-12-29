@@ -205,15 +205,17 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("INSERT INTO reports(reporter,reported,reason) VALUES($1,$2,$3)", tg, reported, value[:500])
         await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
         await update.message.reply_text("گزارشت ثبت شد. ممنون که کمک می‌کنی همراز امن بمونه.", reply_markup=HOME)
-    else:
-        await update.message.reply_text("از دکمه‌های منو استفاده کن.", reply_markup=HOME)
+    elif state:
+        await update.message.reply_text("از دستور خواسته‌شده پیروی کن یا /start رو بزن.", reply_markup=HOME)
 
 async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
     await ensure_user(tg)
-    p = await db()
-    await p.execute("UPDATE users SET photo_id=$2,state='' WHERE tg_id=$1", tg, update.message.photo[-1].file_id)
-    await update.message.reply_text("عکس پروفایلت ذخیره شد.", reply_markup=HOME)
+    u = await get_user(tg)
+    if u and u["state"] == "edit_photo":
+        p = await db()
+        await p.execute("UPDATE users SET photo_id=$2,state='' WHERE tg_id=$1", tg, update.message.photo[-1].file_id)
+        await update.message.reply_text("عکس پروفایلت ذخیره شد.", reply_markup=HOME)
 
 async def discover(update, context):
     tg = update.effective_user.id
@@ -345,7 +347,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg=update.effective_user.id; u=await get_user(tg)
-    if not u or not u["alias"]: return
+    if not u or not u["alias"] or u["state"]: return
     p=await db()
     chat=await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
     if not chat: return
