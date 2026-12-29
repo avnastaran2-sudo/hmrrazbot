@@ -35,7 +35,7 @@ sudo -u hamraz .venv/bin/pip install -r requirements.txt
 
 ## 3) تنظیم متغیرهای محرمانه
 ```bash
-sudo -u hamraz cp .env.example .env
+sudo -u hamraz cp /opt/hamraz/.env.example /opt/hamraz/.env
 sudo chmod 600 /opt/hamraz/.env
 sudo nano /opt/hamraz/.env
 ```
@@ -47,8 +47,7 @@ sudo nano /opt/hamraz/.env
 
 ## 4) اجرای آزمایشی
 ```bash
-cd /opt/hamraz
-sudo -u hamraz .venv/bin/python main.py
+sudo -u hamraz bash -c 'set -a; source /opt/hamraz/.env; set +a; cd /opt/hamraz; /opt/hamraz/.venv/bin/python main.py'
 ```
 
 اگر ربات در تلگرام پاسخ داد، با `Ctrl+C` متوقفش کن و سرویس دائمی را نصب کن.
