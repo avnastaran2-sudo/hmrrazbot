@@ -354,7 +354,10 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not u or not u["alias"] or u["state"]: return
     p=await db()
     chat=await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
-    if not chat: return
+    if not chat:
+        if update.message:
+            await update.message.reply_text("هنوز وارد چتی نشدی. از منوی همراز «پیدا کردن آدم‌ها» رو انتخاب کن.", reply_markup=HOME)
+        return
     other=chat["user2"] if chat["user1"]==tg else chat["user1"]
     blocked=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
     if blocked:
