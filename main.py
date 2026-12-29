@@ -216,11 +216,13 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
     await ensure_user(tg)
     u = await get_user(tg)
+    context.user_data["skip_relay"] = bool(u and u["state"])
     if u and u["state"] == "edit_photo":
-        context.user_data["skip_relay"] = True
         p = await db()
-        await p.execute("UPDATE users SET photo_id=$2,state='' WHERE tg_id=$1", tg, update.message.photo[-1].file_id)
+        await p.execute("UPDATE users SET photo_id=$2,state='',state_data='' WHERE tg_id=$1", tg, update.message.photo[-1].file_id)
         await update.message.reply_text("عکس پروفایلت ذخیره شد.", reply_markup=HOME)
+    elif u and u["state"]:
+        await update.message.reply_text("برای ادامهٔ ثبت پروفایل، لطفاً پاسخ متنی مرحلهٔ فعلی رو بفرست.")
 
 async def discover(update, context):
     tg = update.effective_user.id
