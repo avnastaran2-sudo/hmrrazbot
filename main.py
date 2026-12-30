@@ -194,7 +194,7 @@ async def ensure_user(tg):
     p = await db()
     await p.execute("INSERT INTO users(tg_id,link_token) VALUES($1,$2) ON CONFLICT(tg_id) DO NOTHING",
                     tg, secrets.token_urlsafe(9))
-    await p.execute("UPDATE users SET online_at=now(), public_id=COALESCE(public_id,$2) WHERE tg_id=$1", tg, "HR"+secrets.token_hex(3).upper())
+    await p.execute("UPDATE users SET online_at=now(), public_id=COALESCE(public_id,$2) WHERE tg_id=$1", tg, "HR"+secrets.token_hex(5).upper())
 
 async def send_home(update, text="به همراز خوش اومدی 🌙\nاینجا می‌تونی بدون نمایش آیدی و شماره، با آدم‌ها آشنا بشی."):
     target = update.effective_message
@@ -354,9 +354,27 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await p.execute("UPDATE users SET gender=$2,state='' WHERE tg_id=$1", tg, value)
         await update.message.reply_text("جنسیت به‌روزرسانی شد.", reply_markup=HOME)
-    elif state == "edit_city":
-        await p.execute("UPDATE users SET city=$2,state='' WHERE tg_id=$1", tg, value[:60])
-        await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state == "edit_city_province":
+        if value not in PROVINCES:
+            await update.message.reply_text("استان رو از فهرست انتخاب کن.", reply_markup=PROVINCE_KB); return
+        await set_state(tg, "edit_city_name", value + "|0")
+        await update.message.reply_text(f"شهر جدیدت رو از فهرست {value} انتخاب کن.", reply_markup=city_keyboard(value, 0))
+    elif state == "edit_city_name":
+        province, page_text = (u["state_data"] or "").rsplit("|", 1)
+        page = int(page_text)
+        if value == "صفحه بعد ➡️":
+            page += 1
+            await set_state(tg, "edit_city_name", province + "|" + str(page))
+            await update.message.reply_text("صفحه بعد شهرها", reply_markup=city_keyboard(province, page))
+        elif value == "⬅️ صفحه قبل":
+            page = max(0, page - 1)
+            await set_state(tg, "edit_city_name", province + "|" + str(page))
+            await update.message.reply_text("صفحه قبل شهرها", reply_markup=city_keyboard(province, page))
+        elif value in CITY_DATA.get(province, []):
+            await p.execute("UPDATE users SET city=$2,state='' WHERE tg_id=$1", tg, value + "، " + province)
+            await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
+        else:
+            await update.message.reply_text("شهر رو از فهرست انتخاب کن.", reply_markup=city_keyboard(province, page))
     elif state == "direct_message":
         target = int(u["state_data"])
         blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, target)
@@ -369,7 +387,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد.", reply_markup=HOME)
             try:
                 await context.bot.send_message(target, f"✉️ پیام مستقیم از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
-                    reply_markup=kb([[("👤 مشاهده پروفایل @" + sender['public_id'], f"view:{tg}")]]))
+                    reply_markup=kb([[("@"+sender['public_id'], f"view:{tg}")]]))
             except Exception:
                 pass
     elif state == "edit_bio":
@@ -463,7 +481,7 @@ async def discover(update, context):
         return
     for u in rows:
         text = f"👤 <b>{esc(u['alias'])}</b> | @{esc(u['public_id'] or '—')}\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
-        markup = kb([[("👤 پروفایل",f"view:{u['tg_id']}"),("✉️ دایرکت",f"dm:{u['tg_id']}")],[("❤️ لایک",f"like:{u['tg_id']}"),("💬 درخواست چت",f"request:{u['tg_id']}")],[("🚩 گزارش",f"report:{u['tg_id']}")]])
+        markup = kb([[("@"+u['public_id'],f"view:{u['tg_id']}"),("✉️ دایرکت",f"dm:{u['tg_id']}")],[("❤️ لایک",f"like:{u['tg_id']}"),("💬 درخواست چت",f"request:{u['tg_id']}")],[("🚩 گزارش",f"report:{u['tg_id']}")]])
         if u["photo_id"]:
             await context.bot.send_photo(tg, u["photo_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
         else:
@@ -478,7 +496,7 @@ async def requests_menu(update, context):
         await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=HOME); return
     for r in rows:
         await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])} | @{esc(r['public_id'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
-          parse_mode=ParseMode.HTML, reply_markup=kb([[("👤 پروفایل", "view:"+str(r.get('sender',0)))],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
+          parse_mode=ParseMode.HTML, reply_markup=kb([[("@"+r['public_id'], "view:"+str(r['sender']))],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
 
 async def inbox_menu(update, context):
     tg=update.effective_user.id; p=await db()
@@ -536,6 +554,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await set_state(tg,"edit_gender"); await q.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
         elif field=="location":
             await set_state(tg,"edit_location"); await q.message.reply_text("موقعیتت رو بفرست.", reply_markup=LOC_KB)
+        elif field=="city":
+            await set_state(tg,"edit_city_province"); await q.message.reply_text("استان جدیدت رو انتخاب کن.", reply_markup=PROVINCE_KB)
         else:
             await set_state(tg,"edit_"+field); await q.message.reply_text("مقدار جدید رو بفرست.")
     elif data=="discover":
