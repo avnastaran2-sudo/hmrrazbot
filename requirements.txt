@@ -1,2 +1,2 @@
 python-telegram-bot==22.8
-asyncpg==0.30.0
+asyncmy==0.2.10
