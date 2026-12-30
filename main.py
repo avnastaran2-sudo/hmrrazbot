@@ -430,7 +430,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("جوابت برای سؤال امروز ثبت شد 🌙", reply_markup=HOME)
         if chat:
             other = chat["user2"] if chat["user1"] == tg else chat["user1"]
-            try: await context.bot.send_message(other, f"❓ جواب ناشناس هم‌صحبتت به سؤال امروز:\\n{esc(value[:700])}", parse_mode=ParseMode.HTML)
+            try: await context.bot.send_message(other, f"❓ جواب ناشناس هم‌صحبتت به سؤال امروز:\n{esc(value[:700])}", parse_mode=ParseMode.HTML)
             except Exception: pass
     elif state == "edit_interests":
         await p.execute("UPDATE users SET interests=$2,state='' WHERE tg_id=$1", tg, value[:200])
@@ -562,7 +562,7 @@ async def settings(update, context):
 
 async def conversation_starter(update, context):
     prompts=["اگه می‌تونستی همین الان هرجای دنیا باشی، کجا بودی؟","چه چیزی سریع حالت رو خوب می‌کنه؟","آخرین چیزی که واقعاً ذوقت رو زیاد کرد چی بود؟","آدم‌ها معمولاً چه چیزی رو درباره‌ات اشتباه حدس می‌زنن؟","ترجیح می‌دی شب‌گردی یا صبح زود؟","چه آهنگی این روزها زیاد گوش می‌دی؟"]
-    await update.effective_message.reply_text("💡 برای شروع گفتگو:\\n"+secrets.choice(prompts),reply_markup=kb([[("یکی دیگه 🎲","starter")]]))
+    await update.effective_message.reply_text("💡 برای شروع گفتگو:\n"+secrets.choice(prompts),reply_markup=kb([[("یکی دیگه 🎲","starter")]]))
 
 async def friends_menu(update, context):
     tg=update.effective_user.id; p=await db()
@@ -658,7 +658,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data=="daily": await daily_question(update,context)
     elif data=="starter":
         prompts=["اگه می‌تونستی همین الان هرجای دنیا باشی، کجا بودی؟","چه چیزی سریع حالت رو خوب می‌کنه؟","آخرین چیزی که واقعاً ذوقت رو زیاد کرد چی بود؟","آدم‌ها معمولاً چه چیزی رو درباره‌ات اشتباه حدس می‌زنن؟","ترجیح می‌دی شب‌گردی یا صبح زود؟"]
-        await q.message.reply_text("💬 شروع‌کننده مکالمه:\\n"+secrets.choice(prompts),reply_markup=kb([[ ("یکی دیگه 🎲","starter") ]]))
+        await q.message.reply_text("💬 شروع‌کننده مکالمه:\n"+secrets.choice(prompts),reply_markup=kb([[ ("یکی دیگه 🎲","starter") ]]))
     elif data=="verifyme":
         await p.execute("INSERT INTO verification_requests(user_id,status) VALUES($1,'pending') ON DUPLICATE KEY UPDATE created_at=CURRENT_TIMESTAMP",tg)
         await q.message.reply_text("درخواست نشان تأییدت ثبت شد؛ بعد از بررسی مدیر نتیجه اعلام می‌شه.",reply_markup=HOME)
