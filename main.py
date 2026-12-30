@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS users (
  tg_id BIGINT PRIMARY KEY, alias VARCHAR(120), public_id VARCHAR(16) UNIQUE, age INT, city VARCHAR(255), latitude DOUBLE NULL, longitude DOUBLE NULL,
  bio TEXT DEFAULT '', interests TEXT DEFAULT '', gender VARCHAR(40) DEFAULT '', photo_id TEXT,
  state VARCHAR(80) DEFAULT '', state_data TEXT DEFAULT '', link_token VARCHAR(80) UNIQUE,
- online_at DATETIME DEFAULT CURRENT_TIMESTAMP, hidden TINYINT(1) DEFAULT 0, verified TINYINT(1) DEFAULT 0, status_text VARCHAR(120) DEFAULT '',
+ online_at DATETIME DEFAULT CURRENT_TIMESTAMP, hidden TINYINT(1) DEFAULT 0, profile_scope VARCHAR(16) DEFAULT 'public', verified TINYINT(1) DEFAULT 0, status_text VARCHAR(120) DEFAULT '',
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS requests (
@@ -241,6 +241,7 @@ async def db():
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS verified TINYINT(1) DEFAULT 0",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS status_text VARCHAR(120) DEFAULT ''",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS points INT NOT NULL DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_scope VARCHAR(16) DEFAULT 'public'",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS personality VARCHAR(80) DEFAULT ''",
                     "ALTER TABLE chats ADD COLUMN IF NOT EXISTS disappear_seconds INT NOT NULL DEFAULT 0"
                 ]:
@@ -471,6 +472,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "compat_target":
         target=await p.fetchrow("SELECT * FROM users WHERE UPPER(public_id)=UPPER($1) AND alias IS NOT NULL AND hidden=0",value[:16])
         await p.execute("UPDATE users SET state='' WHERE tg_id=$1",tg)
+        if target and await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,target["tg_id"]): target=None
         if not target or target["tg_id"]==tg:
             await update.message.reply_text("شناسه پیدا نشد؛ شناسه عمومی مثل HR12AB34 رو وارد کن.",reply_markup=HOME)
         else:
@@ -574,6 +576,7 @@ async def discover(update, context):
     await update.effective_message.reply_text("چه افرادی رو می‌خوای ببینی؟ فقط کاربران فعال در ۵ دقیقه اخیر نمایش داده می‌شن.", reply_markup=filters)
     rows = await p.fetch("""SELECT u.*, (SELECT COUNT(*) FROM likes l WHERE l.liked=u.tg_id) AS likes_count FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
       AND u.online_at >= NOW() - INTERVAL 5 MINUTE
+      AND (u.profile_scope='public' OR (u.profile_scope='friends' AND EXISTS(SELECT 1 FROM friends f WHERE (f.user1=$1 AND f.user2=u.tg_id) OR (f.user2=$1 AND f.user1=u.tg_id))))
       AND ($2 <> 'boy' OR u.gender='👨')
       AND ($2 <> 'girl' OR u.gender='👩')
       AND ($2 <> 'city' OR u.city=(SELECT city FROM users WHERE tg_id=$1))
@@ -622,6 +625,7 @@ async def mylink(update, context):
 async def settings(update, context):
     await update.effective_message.reply_text("⚙️ تنظیمات حریم خصوصی",reply_markup=kb([
       [("🙈 مخفی/نمایان کردن پروفایل","togglehidden")],
+      [("🔐 سطح نمایش پروفایل","privacy")],
       [("📍 پاک کردن موقعیت","clear_location"),("☑️ درخواست تأیید","verifyme")],
       [("🚫 کاربران بلاک‌شده","blocked"),("🗑 حذف حساب","deleteconfirm")],
       [("🏠 منو","home")]]))
@@ -703,7 +707,9 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data.startswith("view:"):
         target = int(data.split(":")[1])
         person = await get_user(target)
-        if not person or not person["alias"] or person["hidden"]:
+        blocked_view=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,target)
+        friends_view=await p.fetchval("SELECT EXISTS(SELECT 1 FROM friends WHERE (user1=$1 AND user2=$2) OR (user1=$2 AND user2=$1))",tg,target)
+        if not person or not person["alias"] or person["hidden"] or blocked_view or (person.get("profile_scope")=="friends" and not friends_view):
             await q.message.reply_text("این پروفایل در دسترس نیست.")
         else:
             if tg != target: await p.execute("INSERT INTO profile_views(viewer,viewed) VALUES($1,$2)",tg,target)
@@ -777,6 +783,13 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await mylink(update,context)
     elif data=="settings":
         await settings(update,context)
+    elif data=="privacy":
+        await q.message.reply_text("چه کسانی پروفایلت رو ببینن؟",reply_markup=kb([[("همه کاربران","privacy:public"),("فقط دوستان","privacy:friends")]]))
+    elif data.startswith("privacy:"):
+        scope=data.split(":",1)[1]
+        if scope not in ("public","friends"): await q.answer("گزینه معتبر نیست.",show_alert=True); return
+        await p.execute("UPDATE users SET profile_scope=$2 WHERE tg_id=$1",tg,scope)
+        await q.message.reply_text("سطح نمایش پروفایلت تغییر کرد.",reply_markup=HOME)
     elif data=="togglehidden":
         await p.execute("UPDATE users SET hidden=NOT hidden WHERE tg_id=$1",tg)
         u=await get_user(tg); await q.message.reply_text("پروفایلت "+("مخفی شد." if u["hidden"] else "دوباره نمایان شد."),reply_markup=HOME)
