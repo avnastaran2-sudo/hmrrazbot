@@ -24,8 +24,8 @@ pool = None
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
- tg_id BIGINT PRIMARY KEY, alias VARCHAR(120), age INT, city VARCHAR(255), bio TEXT,
- interests TEXT, gender VARCHAR(40), photo_id TEXT, state VARCHAR(80), state_data TEXT,
+ tg_id BIGINT PRIMARY KEY, alias VARCHAR(120), age INT, city VARCHAR(255), bio TEXT DEFAULT '',
+ interests TEXT, gender VARCHAR(40) DEFAULT '', photo_id TEXT, state VARCHAR(80) DEFAULT '', state_data TEXT,
  link_token VARCHAR(80) UNIQUE, online_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  hidden TINYINT(1) DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
