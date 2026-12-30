@@ -99,6 +99,7 @@ HOME = ReplyKeyboardMarkup([
     [KeyboardButton("🔗 لینک ناشناس من"), KeyboardButton("⚙️ تنظیمات")],
     [KeyboardButton("👥 دوستان"), KeyboardButton("📜 تاریخچه چت")],
     [KeyboardButton("🎲 چت تصادفی"), KeyboardButton("❓ سؤال روز")],
+    [KeyboardButton("💡 شروع مکالمه")],
     [KeyboardButton("🛑 قطع گفتگو")]
 ], resize_keyboard=True, is_persistent=True)
 AGE_KB = ReplyKeyboardMarkup([[str(n) for n in range(i, min(i+5, 100))] for i in range(1, 100, 5)], resize_keyboard=True, is_persistent=True)
@@ -295,7 +296,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not value:
         return
     if not state:
-        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "🛑 قطع گفتگو": end_chat}
+        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🛑 قطع گفتگو": end_chat}
         if value in menu:
             context.user_data["skip_relay"] = True
             await menu[value](update, context)
@@ -416,6 +417,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=kb([[("@"+sender['public_id'], f"view:{tg}")]]))
             except Exception:
                 pass
+    elif state == "edit_status":
+        await p.execute("UPDATE users SET status_text=$2,state='' WHERE tg_id=$1",tg,value[:120])
+        await update.message.reply_text("وضعیتت به‌روزرسانی شد.",reply_markup=HOME)
     elif state == "edit_bio":
         await p.execute("UPDATE users SET bio=$2,state='' WHERE tg_id=$1", tg, value[:250])
         await update.message.reply_text("بیوت به‌روزرسانی شد.", reply_markup=HOME)
@@ -556,13 +560,17 @@ async def settings(update, context):
       [("🚫 کاربران بلاک‌شده","blocked"),("🗑 حذف حساب","deleteconfirm")],
       [("🏠 منو","home")]]))
 
+async def conversation_starter(update, context):
+    prompts=["اگه می‌تونستی همین الان هرجای دنیا باشی، کجا بودی؟","چه چیزی سریع حالت رو خوب می‌کنه؟","آخرین چیزی که واقعاً ذوقت رو زیاد کرد چی بود؟","آدم‌ها معمولاً چه چیزی رو درباره‌ات اشتباه حدس می‌زنن؟","ترجیح می‌دی شب‌گردی یا صبح زود؟","چه آهنگی این روزها زیاد گوش می‌دی؟"]
+    await update.effective_message.reply_text("💡 برای شروع گفتگو:\\n"+secrets.choice(prompts),reply_markup=kb([[("یکی دیگه 🎲","starter")]]))
+
 async def friends_menu(update, context):
     tg=update.effective_user.id; p=await db()
     rows=await p.fetch("SELECT u.alias,u.public_id,u.age,u.city FROM friends f JOIN users u ON u.tg_id=IF(f.user1=$1,f.user2,f.user1) WHERE f.user1=$1 OR f.user2=$1 ORDER BY f.created_at DESC LIMIT 50",tg)
     if not rows:
         await update.effective_message.reply_text("هنوز دوستی ثبت‌شده‌ای نداری؛ لایک دوطرفه اینجا ذخیره می‌شه.",reply_markup=HOME); return
     for x in rows:
-        await update.effective_message.reply_text(f"💚 {esc(x['alias'])} | @{esc(x['public_id'])}\\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML)
+        await update.effective_message.reply_text(f"💚 {esc(x['alias'])} | @{esc(x['public_id'])}\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML)
 
 async def history_menu(update, context):
     tg=update.effective_user.id; p=await db()
@@ -573,7 +581,7 @@ async def history_menu(update, context):
     for r in reversed(rows):
         who="تو" if r["sender"]==tg else "طرف مقابل"
         lines.append(f"{who}: {esc(r['body'] or '['+r['content_type']+']')[:180]}")
-    await update.effective_message.reply_text("📜 آخرین پیام‌های ذخیره‌شده:\\n\\n"+"\\n".join(lines),parse_mode=ParseMode.HTML,reply_markup=HOME)
+    await update.effective_message.reply_text("📜 آخرین پیام‌های ذخیره‌شده:\n\n"+"\n".join(lines),parse_mode=ParseMode.HTML,reply_markup=HOME)
 
 def daily_question_text():
     prompts=["اگه می‌تونستی یک خاطره رو دوباره زندگی کنی، کدوم بود؟","چه ویژگی‌ای باعث می‌شه به یک نفر اعتماد کنی؟","یک چیز کوچیک که روزت رو می‌سازه چیه؟","ترجیح می‌دی عشق آروم داشته باشی یا هیجان‌انگیز؟","اگه یک روز کاملاً آزاد داشته باشی، چطور می‌گذرونیش؟","چه چیزی رو دوست داری آدم‌ها بیشتر درباره‌ات بدونن؟","بهترین تعریفی که تا حالا شنیدی چی بوده؟"]
@@ -583,9 +591,9 @@ async def daily_question(update, context):
     tg=update.effective_user.id; p=await db(); question=daily_question_text()
     old=await p.fetchrow("SELECT answer FROM daily_answers WHERE user_id=$1 AND question_day=CURDATE()",tg)
     if old:
-        await update.effective_message.reply_text(f"❓ سؤال امروز:\\n{question}\\n\\nجواب تو: {esc(old['answer'])}",parse_mode=ParseMode.HTML,reply_markup=HOME); return
+        await update.effective_message.reply_text(f"❓ سؤال امروز:\n{question}\n\nجواب تو: {esc(old['answer'])}",parse_mode=ParseMode.HTML,reply_markup=HOME); return
     await set_state(tg,"daily_answer")
-    await update.effective_message.reply_text(f"❓ سؤال امروز:\\n{question}\\n\\nجوابت رو بنویس تا ثبتش کنم؛ اگر چت فعالی داشته باشی، ناشناس برای هم‌صحبتت هم فرستاده می‌شه.",reply_markup=ReplyKeyboardRemove())
+    await update.effective_message.reply_text(f"❓ سؤال امروز:\n{question}\n\nجوابت رو بنویس تا ثبتش کنم؛ اگر چت فعالی داشته باشی، ناشناس برای هم‌صحبتت هم فرستاده می‌شه.",reply_markup=ReplyKeyboardRemove())
 
 async def random_chat(update, context):
     tg=update.effective_user.id; p=await db()
@@ -613,7 +621,7 @@ async def admin_panel(update, context):
     chats=await p.fetchval("SELECT COUNT(*) FROM chats WHERE active=1")
     reports=await p.fetchval("SELECT COUNT(*) FROM reports")
     pending=await p.fetch("SELECT v.id,u.public_id,u.alias FROM verification_requests v JOIN users u ON u.tg_id=v.user_id WHERE v.status='pending' ORDER BY v.id DESC LIMIT 10")
-    await update.effective_message.reply_text(f"🛠 پنل مدیریت همراز\\n👤 کاربران: {users}\\n🟢 فعال در ۵ دقیقه اخیر: {active}\\n💬 چت‌های فعال: {chats}\\n🚩 گزارش‌ها: {reports}",reply_markup=kb([[("درخواست‌های تأیید","admin_verifications")]]))
+    await update.effective_message.reply_text(f"🛠 پنل مدیریت همراز\n👤 کاربران: {users}\n🟢 فعال در ۵ دقیقه اخیر: {active}\n💬 چت‌های فعال: {chats}\n🚩 گزارش‌ها: {reports}",reply_markup=kb([[("درخواست‌های تأیید","admin_verifications")]]))
     for v in pending:
         await update.effective_message.reply_text(f"☑️ {esc(v['alias'])} | @{esc(v['public_id'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("تأیید","verifyok:"+str(v["id"]))]]))
 
@@ -667,10 +675,12 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("نشان تأیید فعال شد.")
     elif data=="adminpanel": await admin_panel(update,context)
     elif data=="editprofile":
-        await q.message.reply_text("کدوم بخش رو تغییر بدیم؟",reply_markup=kb([[("اسم","edit:alias"),("شهر","edit:city")],[("بیو","edit:bio"),("علایق","edit:interests")],[("جنسیت","edit:gender"),("موقعیت","edit:location")],[("عکس پروفایل","edit:photo")]]))
+        await q.message.reply_text("کدوم بخش رو تغییر بدیم؟",reply_markup=kb([[("اسم","edit:alias"),("شهر","edit:city")],[("بیو","edit:bio"),("علایق","edit:interests")],[("جنسیت","edit:gender"),("موقعیت","edit:location")],[("عکس پروفایل","edit:photo"),("وضعیت","edit:status")]]))
     elif data.startswith("edit:"):
         field=data.split(":")[1]
-        if field=="photo":
+        if field=="status":
+            await set_state(tg,"edit_status"); await q.message.reply_text("وضعیت کوتاهت رو بنویس (حداکثر ۱۲۰ کاراکتر).")
+        elif field=="photo":
             await set_state(tg,"edit_photo"); await q.message.reply_text("عکس جدیدت رو بفرست.")
         elif field=="gender":
             await set_state(tg,"edit_gender"); await q.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
