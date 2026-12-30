@@ -218,7 +218,7 @@ async def profile_text(tg):
     u = await get_user(tg)
     if not u or not u["alias"]:
         return "هنوز پروفایلت کامل نیست."
-    return (f"👤 <b>{esc(u['alias'])}</b>\n"
+    return (f"👤 <b>{esc(u['alias'])}</b> | @{esc(u['public_id'] or '—')}\n"
             f"🎂 سن: {u['age'] or 'ثبت نشده'}\n"
             f"📍 شهر: {esc(u['city'] or 'ثبت نشده')}\n"
             f"📝 درباره من: {esc(u['bio'] or '—')}\n"
@@ -249,6 +249,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     value = (update.message.text or "").strip()
     if not value:
         return
+    if not state:
+        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "🛑 قطع گفتگو": end_chat}
+        if value in menu:
+            context.user_data["skip_relay"] = True
+            await menu[value](update, context)
+            return
     p = await db()
     if state == "set_alias":
         if len(value) > 30:
@@ -365,6 +371,19 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state:
         await update.message.reply_text("از دستور خواسته‌شده پیروی کن یا /start رو بزن.", reply_markup=HOME)
 
+async def on_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    tg = update.effective_user.id
+    await ensure_user(tg)
+    u = await get_user(tg)
+    if not u or u["state"] not in ("set_location", "edit_location"):
+        await update.message.reply_text("برای ثبت موقعیت، از تکمیل یا ویرایش پروفایل اقدام کن.", reply_markup=HOME)
+        return
+    loc = update.message.location
+    p = await db()
+    next_state = "set_bio" if u["state"] == "set_location" else ""
+    await p.execute("UPDATE users SET latitude=$2,longitude=$3,state=$4 WHERE tg_id=$1", tg, loc.latitude, loc.longitude, next_state)
+    await update.message.reply_text("موقعیتت ذخیره شد؛ مختصات دقیق به بقیه نمایش داده نمی‌شه." + (" حالا بیو رو بنویس یا «رد» کن." if next_state else ""), reply_markup=HOME if not next_state else ReplyKeyboardRemove())
+
 async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
     await ensure_user(tg)
@@ -379,6 +398,7 @@ async def discover(update, context):
     tg = update.effective_user.id
     p = await db()
     rows = await p.fetch("""SELECT u.*, (SELECT COUNT(*) FROM likes l WHERE l.liked=u.tg_id) AS likes_count FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
+      AND u.online_at >= NOW() - INTERVAL 5 MINUTE
       AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=u.tg_id) OR (b.blocker=u.tg_id AND b.blocked=$1))
       AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.active=true AND (c.user1=$1 AND c.user2=u.tg_id OR c.user2=$1 AND c.user1=u.tg_id))
       ORDER BY u.online_at DESC LIMIT 10""", tg)
@@ -386,8 +406,8 @@ async def discover(update, context):
         await update.effective_message.reply_text("فعلاً کسی برای آشنایی پیدا نشد. بعداً دوباره سر بزن.", reply_markup=HOME)
         return
     for u in rows:
-        text = f"👤 <b>{esc(u['alias'])}</b>\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
-        markup = kb([[("❤️ لایک",f"like:{u['tg_id']}"),("💬 درخواست چت",f"request:{u['tg_id']}")],[("🚩 گزارش",f"report:{u['tg_id']}")]])
+        text = f"👤 <b>{esc(u['alias'])}</b> | @{esc(u['public_id'] or '—')}\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
+        markup = kb([[("👤 پروفایل",f"view:{u['tg_id']}"),("✉️ دایرکت",f"dm:{u['tg_id']}")],[("❤️ لایک",f"like:{u['tg_id']}"),("💬 درخواست چت",f"request:{u['tg_id']}")],[("🚩 گزارش",f"report:{u['tg_id']}")]])
         if u["photo_id"]:
             await context.bot.send_photo(tg, u["photo_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
         else:
@@ -433,12 +453,31 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("منوی اصلی همراز 🌙",reply_markup=HOME)
     elif data=="profile":
         await q.message.reply_text(await profile_text(tg),parse_mode=ParseMode.HTML,reply_markup=kb([[("✏️ ویرایش","editprofile")], [("🏠 منو","home")]]))
+    elif data.startswith("view:"):
+        target = int(data.split(":")[1])
+        person = await get_user(target)
+        if not person or not person["alias"] or person["hidden"]:
+            await q.message.reply_text("این پروفایل در دسترس نیست.")
+        else:
+            likes = await p.fetchval("SELECT COUNT(*) FROM likes WHERE liked=$1", target)
+            await q.message.reply_text(await profile_text(target) + f"\n❤️ لایک‌ها: {likes}", parse_mode=ParseMode.HTML,
+                reply_markup=kb([[("✉️ ارسال دایرکت",f"dm:{target}"),("❤️ لایک",f"like:{target}")],[("💬 درخواست چت",f"request:{target}")]]))
+    elif data.startswith("dm:"):
+        target = int(data.split(":")[1])
+        if target == tg:
+            await q.message.reply_text("نمی‌تونی به خودت پیام بدی."); return
+        await set_state(tg, "direct_message", str(target))
+        await q.message.reply_text("پیامت رو بنویس؛ آیدی حروفی تو همراه پیام برای گیرنده نمایش داده می‌شه.", reply_markup=ReplyKeyboardRemove())
     elif data=="editprofile":
-        await q.message.reply_text("کدوم بخش رو تغییر بدیم؟",reply_markup=kb([[("اسم","edit:alias"),("شهر","edit:city")],[("بیو","edit:bio"),("علایق","edit:interests")],[("عکس پروفایل","edit:photo")]]))
+        await q.message.reply_text("کدوم بخش رو تغییر بدیم؟",reply_markup=kb([[("اسم","edit:alias"),("شهر","edit:city")],[("بیو","edit:bio"),("علایق","edit:interests")],[("جنسیت","edit:gender"),("موقعیت","edit:location")],[("عکس پروفایل","edit:photo")]]))
     elif data.startswith("edit:"):
         field=data.split(":")[1]
         if field=="photo":
             await set_state(tg,"edit_photo"); await q.message.reply_text("عکس جدیدت رو بفرست.")
+        elif field=="gender":
+            await set_state(tg,"edit_gender"); await q.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
+        elif field=="location":
+            await set_state(tg,"edit_location"); await q.message.reply_text("موقعیتت رو بفرست.", reply_markup=LOC_KB)
         else:
             await set_state(tg,"edit_"+field); await q.message.reply_text("مقدار جدید رو بفرست.")
     elif data=="discover":
@@ -637,6 +676,7 @@ def main():
     app.add_handler(CommandHandler("reports",admin_reports))
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CallbackQueryHandler(callback))
+    app.add_handler(MessageHandler(filters.LOCATION & ~filters.COMMAND,on_location))
     app.add_handler(MessageHandler(filters.PHOTO & ~filters.COMMAND,on_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,on_text))
     app.add_handler(MessageHandler(~filters.COMMAND,relay),group=1)
