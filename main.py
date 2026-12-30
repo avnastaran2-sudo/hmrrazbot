@@ -93,6 +93,8 @@ class MariaPool:
         async with self.raw.acquire() as conn:
             async with conn.cursor(DictCursor) as cur:
                 await cur.execute(query, tuple(ordered))
+                if returning:
+                    return {"id": cur.lastrowid}
                 if kind == "one":
                     return await cur.fetchone()
                 if kind == "all":
@@ -100,8 +102,6 @@ class MariaPool:
                 if kind == "value":
                     row = await cur.fetchone()
                     return next(iter(row.values())) if row else None
-                if returning:
-                    return {"id": cur.lastrowid}
                 return cur.rowcount
 
     async def fetchrow(self, query, *args):
