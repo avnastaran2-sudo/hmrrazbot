@@ -472,7 +472,7 @@ async def discover(update, context):
 async def requests_menu(update, context):
     tg = update.effective_user.id
     p = await db()
-    rows = await p.fetch("""SELECT r.id,u.alias,u.public_id,u.age,u.city FROM requests r JOIN users u ON u.tg_id=r.sender
+    rows = await p.fetch("""SELECT r.id,r.sender,u.alias,u.public_id,u.age,u.city FROM requests r JOIN users u ON u.tg_id=r.sender
       WHERE r.receiver=$1 AND r.status='pending' ORDER BY r.created_at DESC LIMIT 20""", tg)
     if not rows:
         await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=HOME); return
