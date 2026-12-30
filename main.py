@@ -26,8 +26,8 @@ pool = None
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
  tg_id BIGINT PRIMARY KEY, alias VARCHAR(120), age INT, city VARCHAR(255),
- bio TEXT, interests TEXT, gender VARCHAR(40), photo_id TEXT,
- state VARCHAR(80), state_data TEXT, link_token VARCHAR(80) UNIQUE,
+ bio TEXT DEFAULT '', interests TEXT DEFAULT '', gender VARCHAR(40) DEFAULT '', photo_id TEXT,
+ state VARCHAR(80) DEFAULT '', state_data TEXT DEFAULT '', link_token VARCHAR(80) UNIQUE,
  online_at DATETIME DEFAULT CURRENT_TIMESTAMP, hidden TINYINT(1) DEFAULT 0,
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
@@ -78,20 +78,20 @@ class MariaPool:
         return self.raw.acquire()
 
     async def _query(self, query, args, kind):
-        returning = bool(re.search(r"\\s+RETURNING\\s+id\\s*$", query, re.I))
-        query = re.sub(r"\\s+RETURNING\\s+id\\s*$", "", query, flags=re.I)
+        returning = bool(re.search(r"\s+RETURNING\s+id\s*$", query, re.I))
+        query = re.sub(r"\s+RETURNING\s+id\s*$", "", query, flags=re.I)
         query = re.sub(
-            r"ON CONFLICT\\s*\\(sender\\s*,\\s*receiver\\)\\s*DO UPDATE SET status='pending',\\s*created_at=now\\(\\)",
+            r"ON CONFLICT\s*\(sender\s*,\s*receiver\)\s*DO UPDATE SET status='pending',\s*created_at=now\(\)",
             "ON DUPLICATE KEY UPDATE status='pending', created_at=CURRENT_TIMESTAMP",
             query, flags=re.I
         )
         query = re.sub(
-            r"ON CONFLICT\\s*\\(tg_id\\)\\s*DO NOTHING",
+            r"ON CONFLICT\s*\(tg_id\)\s*DO NOTHING",
             "ON DUPLICATE KEY UPDATE tg_id=tg_id",
             query, flags=re.I
         )
         query = re.sub(
-            r"ON CONFLICT\\s+DO NOTHING",
+            r"ON CONFLICT\s+DO NOTHING",
             "ON DUPLICATE KEY UPDATE blocker=blocker",
             query, flags=re.I
         )
@@ -102,7 +102,7 @@ class MariaPool:
                 raise ValueError("SQL parameter index out of range")
             ordered.append(args[index])
             return "%s"
-        query = re.sub(r"\\$(\\d+)", replace_param, query)
+        query = re.sub(r"\$(\d+)", replace_param, query)
         async with self.raw.acquire() as conn:
             async with conn.cursor(DictCursor) as cur:
                 await cur.execute(query, tuple(ordered))
