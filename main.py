@@ -342,6 +342,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "edit_alias":
         await p.execute("UPDATE users SET alias=$2,state='' WHERE tg_id=$1", tg, value[:30])
         await update.message.reply_text("اسم مستعارت تغییر کرد.", reply_markup=HOME)
+    elif state == "edit_location":
+        if value == "رد":
+            await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("موقعیت بدون تغییر موند.", reply_markup=HOME)
+        else:
+            await update.message.reply_text("موقعیت رو با دکمه ارسال موقعیت بفرست یا «رد» کن.", reply_markup=LOC_KB)
     elif state == "edit_gender":
         if value not in ("👩", "👨"):
             await update.message.reply_text("یکی از گزینه‌های 👩 یا 👨 رو انتخاب کن.", reply_markup=GENDER_KB)
@@ -412,6 +418,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("از دستور خواسته‌شده پیروی کن یا /start رو بزن.", reply_markup=HOME)
 
 async def on_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["skip_relay"] = True
     tg = update.effective_user.id
     await ensure_user(tg)
     u = await get_user(tg)
@@ -465,13 +472,13 @@ async def discover(update, context):
 async def requests_menu(update, context):
     tg = update.effective_user.id
     p = await db()
-    rows = await p.fetch("""SELECT r.id,u.alias,u.age,u.city FROM requests r JOIN users u ON u.tg_id=r.sender
+    rows = await p.fetch("""SELECT r.id,u.alias,u.public_id,u.age,u.city FROM requests r JOIN users u ON u.tg_id=r.sender
       WHERE r.receiver=$1 AND r.status='pending' ORDER BY r.created_at DESC LIMIT 20""", tg)
     if not rows:
         await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=HOME); return
     for r in rows:
-        await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
-          parse_mode=ParseMode.HTML, reply_markup=kb([[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
+        await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])} | @{esc(r['public_id'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
+          parse_mode=ParseMode.HTML, reply_markup=kb([[("👤 پروفایل", "view:"+str(r.get('sender',0)))],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
 
 async def inbox_menu(update, context):
     tg=update.effective_user.id; p=await db()
@@ -497,7 +504,9 @@ async def settings(update, context):
 
 async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q=update.callback_query; await q.answer()
-    tg=q.from_user.id; data=q.data; p=await db()
+    tg=q.from_user.id; data=q.data
+    await ensure_user(tg)
+    p=await db()
     if data=="home":
         await q.message.reply_text("منوی اصلی همراز 🌙",reply_markup=HOME)
     elif data=="profile":
