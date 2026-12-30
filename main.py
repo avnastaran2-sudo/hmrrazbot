@@ -461,6 +461,32 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "edit_bio":
         await p.execute("UPDATE users SET bio=$2,state='' WHERE tg_id=$1", tg, value[:250])
         await update.message.reply_text("بیوت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state.startswith("capsule_write:"):
+        days=max(1,min(365,int(state.split(":",1)[1])))
+        await p.execute("INSERT INTO time_capsules(user_id,body,deliver_at) VALUES($1,$2,DATE_ADD(NOW(), INTERVAL $3 DAY))",tg,value[:2000],days)
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
+        await update.message.reply_text(f"نامه‌ات ثبت شد و حدود {days} روز دیگه، وقتی به همراز برگردی بهت تحویل داده می‌شه. 🕰",reply_markup=HOME)
+    elif state == "compat_target":
+        target=await p.fetchrow("SELECT * FROM users WHERE UPPER(public_id)=UPPER($1) AND alias IS NOT NULL AND hidden=0",value[:16])
+        await p.execute("UPDATE users SET state='' WHERE tg_id=$1",tg)
+        if not target or target["tg_id"]==tg:
+            await update.message.reply_text("شناسه پیدا نشد؛ شناسه عمومی مثل HR12AB34 رو وارد کن.",reply_markup=HOME)
+        else:
+            me=await get_user(tg)
+            mine={x.strip().casefold() for x in (me.get("interests") or "").split(",") if x.strip()}
+            theirs={x.strip().casefold() for x in (target.get("interests") or "").split(",") if x.strip()}
+            shared=sorted(mine & theirs)
+            score=min(90,30+min(50,len(shared)*15)+(20 if me.get("city") and me.get("city")==target.get("city") else 0))
+            await update.message.reply_text(f"💞 سازگاری با {esc(target['alias'])}: {score}%\nعلایق مشترک: {esc(', '.join(shared) if shared else 'هنوز مورد مشترکی ثبت نشده')}\nاین فقط یک بازی سرگرمی بر اساس اطلاعات پروفایله.",parse_mode=ParseMode.HTML,reply_markup=HOME)
+    elif state.startswith("social_"):
+        category=state[7:]
+        if category not in ("confession","quote","music","room:film","room:music","room:psychology","room:free"):
+            await p.execute("UPDATE users SET state='' WHERE tg_id=$1",tg)
+            await update.message.reply_text("این بخش معتبر نیست.",reply_markup=HOME)
+        else:
+            await p.execute("INSERT INTO social_posts(author,category,body) VALUES($1,$2,$3)",tg,category,value[:1000])
+            await p.execute("UPDATE users SET points=points+2,state='' WHERE tg_id=$1",tg)
+            await update.message.reply_text("منتشر شد! ۲ امتیاز گرفتی. ✨",reply_markup=HOME)
     elif state == "daily_answer":
         await p.execute("INSERT INTO daily_answers(user_id,question_day,answer) VALUES($1,CURDATE(),$2) ON DUPLICATE KEY UPDATE answer=VALUES(answer)", tg, value[:700])
         await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
@@ -678,6 +704,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not person or not person["alias"] or person["hidden"]:
             await q.message.reply_text("این پروفایل در دسترس نیست.")
         else:
+            if tg != target: await p.execute("INSERT INTO profile_views(viewer,viewed) VALUES($1,$2)",tg,target)
             likes = await p.fetchval("SELECT COUNT(*) FROM likes WHERE liked=$1", target)
             await q.message.reply_text(await profile_text(target) + f"\n❤️ لایک‌ها: {likes}", parse_mode=ParseMode.HTML,
                 reply_markup=kb([[("✉️ ارسال دایرکت",f"dm:{target}"),("❤️ لایک",f"like:{target}")],[("💬 درخواست چت",f"request:{target}"),("🚫 بلاک","block:{target}")]]))
@@ -875,6 +902,81 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data.startswith("block:"):
         other=int(data.split(":")[1]); await p.execute("INSERT INTO blocks(blocker,blocked) VALUES($1,$2) ON CONFLICT DO NOTHING",tg,other)
         await q.message.reply_text("کاربر بلاک شد.")
+    elif data == "socialhub": await social_hub(update,context)
+    elif data == "gameshub": await games_hub(update,context)
+    elif data == "leaderboard": await leaderboard(update,context)
+    elif data == "footprint": await footprint(update,context)
+    elif data == "compat": await compatibility_start(update,context)
+    elif data == "capsule": await capsule_start(update,context)
+    elif data == "disappear": await disappearing_menu(update,context)
+    elif data == "missions": await missions_menu(update,context)
+    elif data.startswith("postnew:"):
+        category=data.split(":",1)[1]
+        await set_state(tg,"social_"+category)
+        labels={"confession":"اعتراف ناشناس","quote":"جمله یا نقل‌قول","music":"نام آهنگ و خواننده","room:film":"بحث فیلم و سریال","room:music":"بحث موسیقی","room:psychology":"بحث روان‌شناسی","room:free":"بحث آزاد"}
+        await q.message.reply_text(f"{labels.get(category,'متن')} رو بنویس؛ حداکثر ۱۰۰۰ کاراکتر.",reply_markup=ReplyKeyboardRemove())
+    elif data.startswith("board:"):
+        await social_board(update,context,data.split(":",1)[1])
+    elif data.startswith("postlike:"):
+        pid=int(data.split(":")[1])
+        exists=await p.fetchval("SELECT EXISTS(SELECT 1 FROM social_post_likes WHERE post_id=$1 AND user_id=$2)",pid,tg)
+        if exists:
+            await p.execute("DELETE FROM social_post_likes WHERE post_id=$1 AND user_id=$2",pid,tg)
+            await q.answer("پسند برداشته شد.")
+        else:
+            await p.execute("INSERT INTO social_post_likes(post_id,user_id) VALUES($1,$2) ON DUPLICATE KEY UPDATE user_id=user_id",pid,tg)
+            await q.answer("پسند ثبت شد ❤️")
+    elif data.startswith("postreport:"):
+        pid=int(data.split(":")[1])
+        await p.execute("INSERT INTO social_post_reports(post_id,reporter,reason) VALUES($1,$2,'گزارش از داخل دیوار')",pid,tg)
+        await q.answer("گزارش ثبت شد؛ ممنون.",show_alert=True)
+    elif data == "truth" or data == "dare":
+        prompt=secrets.choice(TRUTH_PROMPTS if data=="truth" else DARE_PROMPTS)
+        context.user_data["tod_prompt"]=prompt
+        await q.message.reply_text(("🧠 حقیقت:\n" if data=="truth" else "🔥 جرئت:\n")+prompt,reply_markup=kb([[("برای هم‌صحبتم بفرست","todsend")],[( "یکی دیگه",data )]]))
+    elif data == "todsend":
+        chat=await p.fetchrow("SELECT * FROM chats WHERE active=1 AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
+        if not chat: await q.message.reply_text("برای ارسال، اول وارد یک چت فعال شو.")
+        else:
+            other=chat["user2"] if chat["user1"]==tg else chat["user1"]
+            await context.bot.send_message(other,"🎭 چالش از طرف هم‌صحبتت:\n"+context.user_data.get("tod_prompt","یک سؤال بپرسید!"))
+            await q.answer("فرستاده شد.")
+    elif data == "guesswho":
+        target=await p.fetchrow("SELECT * FROM users WHERE tg_id<>$1 AND alias IS NOT NULL AND hidden=0 ORDER BY RAND() LIMIT 1",tg)
+        if not target: await q.message.reply_text("فعلاً کسی برای بازی پیدا نشد.")
+        else:
+            clue=f"سن: {target['age'] or 'نامشخص'}\nشهر: {esc(target['city'] or 'نامشخص')}\nجنسیت: {esc(target['gender'] or 'نامشخص')}\nعلایق: {esc(target['interests'] or 'نامشخص')}"
+            await q.message.reply_text("🕵️ حدس بزن کیه!\n"+clue,parse_mode=ParseMode.HTML,reply_markup=kb([[("آشکار کردن هویت","guessreveal:"+str(target["tg_id"]))]]))
+    elif data.startswith("guessreveal:"):
+        target=await get_user(int(data.split(":")[1]))
+        if target and not target["hidden"]:
+            await q.message.reply_text(f"🎭 این پروفایل متعلق به {esc(target['alias'])} (@{esc(target['public_id'])}) بود.",parse_mode=ParseMode.HTML)
+    elif data == "psy_start":
+        context.user_data["psy_score"]=0
+        await personality_question(update,context,0)
+    elif data.startswith("psy:"):
+        _,idx,score=data.split(":")
+        total=int(context.user_data.get("psy_score",0))+int(score)
+        if int(idx)>=2:
+            result="ماجراجو" if total>=4 else ("تحلیل‌گر" if total>=2 else "آرام و عمیق")
+            await p.execute("UPDATE users SET personality=$2,points=points+3 WHERE tg_id=$1",tg,result)
+            await q.message.reply_text(f"🎭 تیپ شخصیتی تو: {result}\n۳ امتیاز گرفتی.",reply_markup=HOME)
+        else:
+            context.user_data["psy_score"]=total
+            await personality_question(update,context,int(idx)+1)
+    elif data.startswith("capsuledays:"):
+        days=max(1,min(365,int(data.split(":")[1])))
+        await set_state(tg,"capsule_write:"+str(days))
+        await q.message.reply_text("نامه‌ای برای خودِ آینده‌ات بنویس؛ این نامه فقط برای خودت ذخیره می‌شه.",reply_markup=ReplyKeyboardRemove())
+    elif data.startswith("disappear:"):
+        seconds=int(data.split(":")[1])
+        chat=await p.fetchrow("SELECT id FROM chats WHERE active=1 AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
+        if chat:
+            await p.execute("UPDATE chats SET disappear_seconds=$2 WHERE id=$1",chat["id"],seconds)
+            await q.message.reply_text("⏳ حالت پیام محوشونده "+("خاموش شد." if seconds==0 else f"روی {seconds//60} دقیقه تنظیم شد."),reply_markup=HOME)
+        else: await q.message.reply_text("برای این تنظیم باید چت فعالی داشته باشی.")
+    elif data.startswith("mission:"):
+        await claim_mission(update,context,data.split(":")[1])
     else:
         await q.message.reply_text("این گزینه فعلاً در دسترس نیست.")
 
@@ -908,8 +1010,11 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
         body=(message.text or message.caption or "")[:1000]
         if content_type not in ("text","photo","voice","video","sticker","document","audio","animation","video_note"):
             await message.reply_text("این نوع پیام فعلاً پشتیبانی نمی‌شه."); return
-        await p.execute("INSERT INTO chat_messages(chat_id,sender,content_type,body) VALUES($1,$2,$3,$4)",chat["id"],tg,content_type,body)
-        await message.copy(chat_id=other)
+        if not chat.get("disappear_seconds"):
+            await p.execute("INSERT INTO chat_messages(chat_id,sender,content_type,body) VALUES($1,$2,$3,$4)",chat["id"],tg,content_type,body)
+        copied=await message.copy(chat_id=other)
+        if chat.get("disappear_seconds"):
+            asyncio.create_task(delete_after(context.bot,other,copied.message_id,int(chat["disappear_seconds"])))
     except Exception:
         log.exception("Relay failed from user %s to %s",tg,other)
         await message.reply_text("ارسال پیام انجام نشد؛ ممکنه طرف مقابل ربات رو متوقف کرده باشه.")
