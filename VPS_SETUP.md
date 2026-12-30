@@ -1,74 +1,63 @@
-# راه‌اندازی همراز روی VPS لینوکس
+# راه‌اندازی همراز روی هاست پایتون با MariaDB
 
-این راهنما برای نسخهٔ Python (`main.py`) و PostgreSQL است؛ فایل `worker.js` فقط برای Cloudflare Workers است و روی VPS اجرا نمی‌شود.
+این راهنما برای اجرای نسخه Python یعنی main.py روی هاست پایتون است. فایل‌های worker.js و schema.sql مربوط به مسیر جداگانه Cloudflare هستند.
 
-## حداقل محیط پیشنهادی
-- Ubuntu 22.04 یا 24.04
+## پیش‌نیازهای هاست
 - Python 3.10 یا جدیدتر
-- PostgreSQL 14 یا جدیدتر
-- حداقل 1 GB RAM (برای شروع؛ 2 GB راحت‌تر است)
-- دسترسی خروجی HTTPS به `api.telegram.org`
+- MariaDB / MySQL سازگار با InnoDB
+- امکان اجرای پردازش دائمی با Supervisor یا ابزار مشابه
+- دسترسی خروجی HTTPS به api.telegram.org
 
-## 1) آماده‌سازی سیستم
-```bash
-sudo apt update
-sudo apt install -y python3 python3-venv python3-pip postgresql postgresql-contrib git
-sudo adduser --system --group --home /opt/hamraz hamraz
-sudo -u postgres psql
-```
-
-در کنسول PostgreSQL اجرا کن (رمز قوی انتخاب کن):
-```sql
-CREATE USER hamraz_user WITH PASSWORD 'REPLACE_WITH_A_LONG_RANDOM_PASSWORD';
-CREATE DATABASE hamraz OWNER hamraz_user;
-\q
-```
+## 1) ساخت دیتابیس
+در پنل هاست به «پایگاه‌های داده» برو و یک دیتابیس MariaDB بساز. اگر حالت Advanced وجود دارد، نام کاربری و رمز مستقل تعیین کن. نام دیتابیس، نام کاربری، رمز، میزبان و پورت را یادداشت کن. مقادیر واقعی پنل را ملاک قرار بده؛ معمولاً میزبان localhost و پورت 3306 است.
 
 ## 2) دریافت کد
+مخزن GitHub: https://github.com/avnastaran2-sudo/hmrrazbot
+
+فایل‌های main.py و requirements.txt را در فضای هاست بارگذاری کن یا مخزن را از طریق Git کلون کن.
+
+## 3) نصب وابستگی‌ها
+در ترمینال هاست اجرا کن:
 ```bash
-sudo -u hamraz git clone https://github.com/avnastaran2-sudo/hmrrazbot.git /opt/hamraz
-cd /opt/hamraz
-sudo -u hamraz python3 -m venv .venv
-sudo -u hamraz .venv/bin/pip install --upgrade pip
-sudo -u hamraz .venv/bin/pip install -r requirements.txt
+python3 -m venv .venv
+. .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
 ```
 
-## 3) تنظیم متغیرهای محرمانه
+## 4) متغیرهای محیطی
+در بخش Environment Variables هاست این مقادیر را تعریف کن:
+- BOT_TOKEN: توکن ربات از BotFather
+- BOT_USERNAME: نام کاربری ربات بدون @
+- MYSQL_HOST: میزبان دیتابیس
+- MYSQL_PORT: پورت دیتابیس
+- MYSQL_USER: نام کاربری دیتابیس
+- MYSQL_PASSWORD: رمز دیتابیس
+- MYSQL_DATABASE: نام دیتابیس
+- ADMIN_IDS: شناسه عددی تلگرام مدیر؛ برای چند مدیر با کاما جدا کن.
+
+مقادیر واقعی را در GitHub یا چت ارسال نکن.
+
+## 5) اجرای آزمایشی
 ```bash
-sudo -u hamraz cp /opt/hamraz/.env.example /opt/hamraz/.env
-sudo chmod 600 /opt/hamraz/.env
-sudo nano /opt/hamraz/.env
+. .venv/bin/activate
+python main.py
 ```
 
-مقادیر واقعی `BOT_TOKEN` و `DATABASE_URL` را فقط روی خود سرور وارد کن؛ هرگز در GitHub یا چت نفرست. نمونه اتصال محلی:
-`DATABASE_URL=postgresql://hamraz_user:PASSWORD@127.0.0.1:5432/hamraz`
+پس از اطمینان از پاسخ‌گویی ربات، اجرای دستی را متوقف کن.
 
-`ADMIN_IDS` شناسه عددی تلگرام مدیر است. برای چند مدیر، شناسه‌ها را با کاما جدا کن.
+## 6) اجرای دائمی
+در پنل هاست، بخش Python App / Background Process / Supervisor را پیدا کن و پردازش دائمی بساز:
+- دستور اجرا: مسیر کامل فایل .venv/bin/python
+- فایل اجرا: مسیر کامل main.py
+- پوشه کاری: پوشه پروژه
+- Restart on failure: فعال
 
-## 4) اجرای آزمایشی
-```bash
-sudo -u hamraz bash -c 'set -a; source /opt/hamraz/.env; set +a; cd /opt/hamraz; /opt/hamraz/.venv/bin/python main.py'
-```
-
-اگر ربات در تلگرام پاسخ داد، با `Ctrl+C` متوقفش کن و سرویس دائمی را نصب کن.
-
-## 5) اجرای دائمی با systemd
-```bash
-sudo cp /opt/hamraz/hamraz.service.example /etc/systemd/system/hamraz.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now hamraz
-sudo systemctl status hamraz
-```
-
-دیدن لاگ‌ها:
-```bash
-sudo journalctl -u hamraz -f
-```
+اگر هاست فقط اجرای وب (Passenger/WSGI) دارد و پردازش دائمی یا Worker ندارد، از پشتیبانی بخواه Long Polling با Supervisor را فعال کند. اجرای وب‌اپ به‌تنهایی جایگزین پردازش دائمی ربات نیست.
 
 ## نکته‌های مهم
-- این نسخه از long polling استفاده می‌کند؛ برای همین روی VPS نیازی به دامنه یا webhook نیست.
-- دیتابیس PostgreSQL در اولین اجرای برنامه، جدول‌های لازم را ایجاد می‌کند.
-- از دیتابیس به‌صورت منظم بکاپ بگیر.
-- `BOT_TOKEN` و رمز دیتابیس را در فایل `.env` نگه دار و دسترسی فایل را محدود کن.
-- قبل از استفاده عمومی، ثبت‌نام، چت، پیام ناشناس، بلاک و گزارش را با دو حساب آزمایش کن.
-- فیلترهای پیشرفته، پنل مدیریت کامل، محدودیت نرخ پیشرفته و ابزارهای ضدسوءاستفاده هنوز در این نسخه کامل نیستند.
+- ربات از Long Polling استفاده می‌کند و برای خودش به دامنه یا webhook نیاز ندارد.
+- جدول‌های دیتابیس در اولین اجرای موفق به‌صورت خودکار ساخته می‌شوند.
+- پیش از استفاده عمومی، ثبت‌نام، چت، پیام ناشناس، بلاک و گزارش را با دو حساب آزمایش کن.
+- فیلترهای پیشرفته، پنل مدیریت کامل، محدودیت نرخ پیشرفته و ابزارهای ضدسوءاستفاده هنوز کامل نیستند.
+- نسخه MariaDB باید روی هاست واقعی آزمایش شود؛ تا قبل از اجرای موفق، آن را آماده انتشار عمومی فرض نکن.
