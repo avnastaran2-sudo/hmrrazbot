@@ -306,6 +306,8 @@ async def profile_text(tg):
             f"✨ علایق: {esc(u['interests'] or '—')}\n"
             f"👥 جنسیت: {esc(u['gender'] or 'نمایش داده نمی‌شود')}\n"
             f"✨ وضعیت: {esc(u.get('status_text') or '—')}\n"
+            f"🎭 شخصیت: {esc(u.get('personality') or 'هنوز انجام ندادی')}\n"
+            f"🏅 امتیاز: {u.get('points') or 0}\n"
             f"🏅 نشان: {'☑️ تأییدشده' if u.get('verified') else '🌱 عضو همراز'}")
 def esc(s):
     from html import escape
@@ -822,6 +824,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.message.reply_text("💚 مچ دوطرفه شد! شما به فهرست دوستان هم اضافه شدید.")
                 try: await context.bot.send_message(other,"💚 یک مچ دوطرفه جدید داری! از بخش دوستان همراز ببینش.")
                 except Exception: pass
+            try: await context.bot.send_message(other,"🖤 یک نفر به پروفایلت علاقه نشون داده. هویتش تا وقتی علاقه دوطرفه نشه مخفی می‌مونه. برای دیدن آمار، بخش «ردپا» رو باز کن.")
+            except Exception: pass
             await q.answer("لایک ثبت شد ❤️")
     elif data.startswith("request:"):
         try:
@@ -1064,8 +1068,12 @@ async def deliver_capsules(tg,context):
     p=await db()
     rows=await p.fetch("SELECT id,body FROM time_capsules WHERE user_id=$1 AND delivered=0 AND deliver_at<=NOW() ORDER BY id LIMIT 10",tg)
     for row in rows:
-        await context.bot.send_message(tg,"🕰 نامه‌ای از گذشته برای تو:\n\n"+esc(row["body"]),parse_mode=ParseMode.HTML)
-        await p.execute("UPDATE time_capsules SET delivered=1 WHERE id=$1",row["id"])
+        try:
+            await context.bot.send_message(tg,"🕰 نامه‌ای از گذشته برای تو:\n\n"+esc(row["body"]),parse_mode=ParseMode.HTML)
+            await p.execute("UPDATE time_capsules SET delivered=1 WHERE id=$1",row["id"])
+        except Exception:
+            log.warning("Could not deliver time capsule %s to %s",row["id"],tg)
+            break
 async def footprint(update,context):
     tg=update.effective_user.id; p=await db()
     views=await p.fetchval("SELECT COUNT(*) FROM profile_views WHERE viewed=$1",tg)
@@ -1107,10 +1115,15 @@ async def admin_reports(update, context):
     tg=update.effective_user.id
     if tg not in ADMIN_IDS: return
     p=await db()
-    rows=await p.fetch("SELECT * FROM reports ORDER BY id DESC LIMIT 30")
-    if not rows: await update.message.reply_text("گزارشی وجود نداره."); return
+    rows=await p.fetch("SELECT * FROM reports ORDER BY id DESC LIMIT 20")
+    post_rows=await p.fetch("SELECT * FROM social_post_reports ORDER BY id DESC LIMIT 20")
+    if not rows and not post_rows: await update.message.reply_text("گزارشی وجود نداره."); return
     for r in rows:
-        await update.message.reply_text(f"گزارش #{r['id']} | گزارش‌دهنده: {r['reporter']} | کاربر: {r['reported']}\n{esc(r['reason'])}")
+        await update.message.reply_text(f"گزارش کاربر #{r['id']} | گزارش‌دهنده: {r['reporter']} | کاربر: {r['reported']}\n{esc(r['reason'])}")
+    for r in post_rows:
+        post=await p.fetchrow("SELECT category,body FROM social_posts WHERE id=$1",r["post_id"])
+        if post:
+            await update.message.reply_text(f"گزارش مطلب #{r['id']} | پست: {r['post_id']} | گزارش‌دهنده: {r['reporter']}\nبخش: {esc(post['category'])}\n{esc(post['body'][:700])}")
 
 async def post_init(app):
     await db()
