@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS blocks (
  FOREIGN KEY (blocker) REFERENCES users(tg_id) ON DELETE CASCADE,
  FOREIGN KEY (blocked) REFERENCES users(tg_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS likes (
+ liker BIGINT NOT NULL, liked BIGINT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(liker, liked),
+ FOREIGN KEY (liker) REFERENCES users(tg_id) ON DELETE CASCADE,
+ FOREIGN KEY (liked) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS reports (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, reporter BIGINT, reported BIGINT, reason TEXT,
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -163,6 +169,16 @@ async def send_home(update, text="به همراز خوش اومدی 🌙\nاین
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
     await ensure_user(tg)
+    # Notify only configured owner/admin accounts whenever someone starts the bot.
+    if tg not in ADMIN_IDS and ADMIN_IDS:
+        person = update.effective_user
+        uname = f"@{person.username}" if person.username else "ندارد"
+        display = " ".join(x for x in [person.first_name, person.last_name] if x) or "بدون نام"
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(admin_id, f"🟢 کاربر جدید/فعال ربات را استارت کرد.\nنام تلگرامی: {esc(display)}\nآیدی عددی: <code>{tg}</code>\nیوزرنیم: {esc(uname)}", parse_mode=ParseMode.HTML)
+            except Exception:
+                log.warning("Could not notify admin %s about /start", admin_id)
     if context.args:
         token = context.args[0]
         p = await db()
@@ -238,8 +254,14 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("UPDATE users SET bio=$2,state='set_interests' WHERE tg_id=$1", tg, "" if value=="رد" else value[:250])
         await update.message.reply_text("علایقت رو با کاما جدا کن یا «رد» بفرست.")
     elif state == "set_interests":
-        await p.execute("UPDATE users SET interests=$2,state='' WHERE tg_id=$1", tg, "" if value=="رد" else value[:200])
-        await update.message.reply_text("پروفایلت ساخته شد 🌙", reply_markup=HOME)
+        await p.execute("UPDATE users SET interests=$2,state='set_photo' WHERE tg_id=$1", tg, "" if value=="رد" else value[:200])
+        await update.message.reply_text("اگه دوست داری عکس پروفایلت رو بفرست 📷\nبرای رد کردن این مرحله، «رد» رو بفرست.")
+    elif state == "set_photo":
+        if value in ("رد", "رد کردن", "بعداً"):
+            await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("پروفایلت ساخته شد 🌙", reply_markup=HOME)
+        else:
+            await update.message.reply_text("لطفاً عکس بفرست یا برای رد کردن، «رد» رو بنویس.")
     elif state == "edit_alias":
         await p.execute("UPDATE users SET alias=$2,state='' WHERE tg_id=$1", tg, value[:30])
         await update.message.reply_text("اسم مستعارت تغییر کرد.", reply_markup=HOME)
@@ -283,6 +305,11 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("INSERT INTO reports(reporter,reported,reason) VALUES($1,$2,$3)", tg, reported, value[:500])
         await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
         await update.message.reply_text("گزارشت ثبت شد. ممنون که کمک می‌کنی همراز امن بمونه.", reply_markup=HOME)
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(admin_id, f"🚩 گزارش جدید\nگزارش‌دهنده: <code>{tg}</code>\nکاربر گزارش‌شده: <code>{reported}</code>\nدلیل: {esc(value[:500])}", parse_mode=ParseMode.HTML)
+            except Exception:
+                log.warning("Could not notify admin %s about report", admin_id)
     elif state:
         await update.message.reply_text("از دستور خواسته‌شده پیروی کن یا /start رو بزن.", reply_markup=HOME)
 
@@ -290,16 +317,16 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
     await ensure_user(tg)
     u = await get_user(tg)
-    if u and u["state"] == "edit_photo":
+    if u and u["state"] in ("edit_photo", "set_photo"):
         context.user_data["skip_relay"] = True
         p = await db()
         await p.execute("UPDATE users SET photo_id=$2,state='' WHERE tg_id=$1", tg, update.message.photo[-1].file_id)
-        await update.message.reply_text("عکس پروفایلت ذخیره شد.", reply_markup=HOME)
+        await update.message.reply_text("عکس پروفایلت ذخیره شد. 🌙", reply_markup=HOME)
 
 async def discover(update, context):
     tg = update.effective_user.id
     p = await db()
-    rows = await p.fetch("""SELECT u.* FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
+    rows = await p.fetch("""SELECT u.*, (SELECT COUNT(*) FROM likes l WHERE l.liked=u.tg_id) AS likes_count FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
       AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=u.tg_id) OR (b.blocker=u.tg_id AND b.blocked=$1))
       AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.active=true AND (c.user1=$1 AND c.user2=u.tg_id OR c.user2=$1 AND c.user1=u.tg_id))
       ORDER BY u.online_at DESC LIMIT 10""", tg)
@@ -307,8 +334,8 @@ async def discover(update, context):
         await update.effective_message.reply_text("فعلاً کسی برای آشنایی پیدا نشد. بعداً دوباره سر بزن.", reply_markup=HOME)
         return
     for u in rows:
-        text = f"👤 <b>{esc(u['alias'])}</b>\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}"
-        markup = kb([[("💬 درخواست چت",f"request:{u['tg_id']}"),("🚩 گزارش",f"report:{u['tg_id']}")]])
+        text = f"👤 <b>{esc(u['alias'])}</b>\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
+        markup = kb([[("❤️ لایک",f"like:{u['tg_id']}"),("💬 درخواست چت",f"request:{u['tg_id']}")],[("🚩 گزارش",f"report:{u['tg_id']}")]])
         if u["photo_id"]:
             await context.bot.send_photo(tg, u["photo_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
         else:
@@ -387,6 +414,26 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data.startswith("unblock:"):
         await p.execute("DELETE FROM blocks WHERE blocker=$1 AND blocked=$2",tg,int(data.split(":")[1]))
         await q.message.reply_text("رفع بلاک انجام شد.")
+    elif data.startswith("like:"):
+        try:
+            other = int(data.split(":")[1])
+        except (ValueError, IndexError):
+            await q.message.reply_text("این گزینه معتبر نیست."); return
+        if other == tg:
+            await q.answer("نمی‌تونی خودت رو لایک کنی.", show_alert=True); return
+        target = await p.fetchrow("SELECT tg_id FROM users WHERE tg_id=$1 AND alias IS NOT NULL AND hidden=false", other)
+        if not target:
+            await q.answer("این پروفایل دیگه در دسترس نیست.", show_alert=True); return
+        blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, other)
+        if blocked:
+            await q.answer("امکان لایک کردن این کاربر وجود نداره.", show_alert=True); return
+        exists = await p.fetchval("SELECT EXISTS(SELECT 1 FROM likes WHERE liker=$1 AND liked=$2)", tg, other)
+        if exists:
+            await p.execute("DELETE FROM likes WHERE liker=$1 AND liked=$2", tg, other)
+            await q.answer("لایکت برداشته شد.")
+        else:
+            await p.execute("INSERT INTO likes(liker,liked) VALUES($1,$2) ON DUPLICATE KEY UPDATE liker=liker", tg, other)
+            await q.answer("لایک ثبت شد ❤️")
     elif data.startswith("request:"):
         try:
             other=int(data.split(":")[1])
@@ -514,6 +561,9 @@ async def end_chat(update, context):
     try: await context.bot.send_message(other,"گفتگو توسط طرف مقابل پایان یافت.",reply_markup=HOME)
     except Exception: pass
 
+async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(f"آیدی عددی تلگرامت:\n<code>{update.effective_user.id}</code>", parse_mode=ParseMode.HTML)
+
 async def admin_reports(update, context):
     tg=update.effective_user.id
     if tg not in ADMIN_IDS: return
@@ -533,6 +583,7 @@ def main():
     app.add_handler(CommandHandler("profile",profile))
     app.add_handler(CommandHandler("end",end_chat))
     app.add_handler(CommandHandler("reports",admin_reports))
+    app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.PHOTO & ~filters.COMMAND,on_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,on_text))
