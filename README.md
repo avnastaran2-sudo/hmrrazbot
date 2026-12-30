@@ -2,7 +2,7 @@
 
 این مخزن دو روش اجرا دارد:
 
-- **VPS لینوکس (نسخه Python):** مناسب برای هاست ماهانه و اجرای دائمی با `systemd`؛ از PostgreSQL و long polling استفاده می‌کند.
+- **VPS لینوکس (نسخه Python):** مناسب برای هاست ماهانه و اجرای دائمی با `systemd`؛ از MariaDB و long polling استفاده می‌کند.
 - **Cloudflare Workers + D1 (نسخه JavaScript):** روش جایگزین بدون سرور سنتی؛ فایل‌های `worker.js` و `schema.sql` مربوط به این روش‌اند.
 
 ## قابلیت‌های پیاده‌سازی‌شده
@@ -16,7 +16,7 @@
 راهنمای کامل: [VPS_SETUP.md](VPS_SETUP.md)
 
 فایل‌های اصلی:
-- `main.py`: ربات Python با python-telegram-bot و PostgreSQL
+- `main.py`: ربات Python با python-telegram-bot و MariaDB
 - `requirements.txt`: وابستگی‌های Python
 - `.env.example`: نمونه متغیرهای محیطی؛ مقادیر واقعی را فقط روی سرور وارد کن
 - `hamraz.service.example`: نمونه سرویس systemd برای اجرای دائمی
