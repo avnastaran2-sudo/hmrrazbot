@@ -1,5 +1,6 @@
 import os
 import re
+import asyncio
 import secrets
 import logging
 import json
@@ -88,6 +89,34 @@ CREATE TABLE IF NOT EXISTS verification_requests (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, status VARCHAR(20) DEFAULT 'pending',
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE KEY verify_user_once (user_id,status)
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS social_posts (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, author BIGINT NOT NULL, category VARCHAR(40) NOT NULL, body TEXT NOT NULL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP, INDEX social_category_idx(category,created_at),
+ FOREIGN KEY (author) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS social_post_likes (
+ post_id BIGINT NOT NULL, user_id BIGINT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(post_id,user_id), FOREIGN KEY(post_id) REFERENCES social_posts(id) ON DELETE CASCADE,
+ FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS social_post_reports (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, post_id BIGINT NOT NULL, reporter BIGINT NOT NULL, reason TEXT,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS profile_views (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, viewer BIGINT NOT NULL, viewed BIGINT NOT NULL,
+ viewed_at DATETIME DEFAULT CURRENT_TIMESTAMP, INDEX profile_views_owner(viewed,viewed_at)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS time_capsules (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, body TEXT NOT NULL, deliver_at DATETIME NOT NULL,
+ delivered TINYINT(1) DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ INDEX capsule_due(user_id,delivered,deliver_at), FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS daily_missions (
+ user_id BIGINT NOT NULL, mission_day DATE NOT NULL, mission_key VARCHAR(40) NOT NULL,
+ reward INT NOT NULL DEFAULT 0, claimed TINYINT(1) DEFAULT 0, PRIMARY KEY(user_id,mission_day,mission_key),
+ FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
 """
 
 def kb(rows):
@@ -100,6 +129,10 @@ HOME = ReplyKeyboardMarkup([
     [KeyboardButton("👥 دوستان"), KeyboardButton("📜 تاریخچه چت")],
     [KeyboardButton("🎲 چت تصادفی"), KeyboardButton("❓ سؤال روز")],
     [KeyboardButton("💡 شروع مکالمه")],
+    [KeyboardButton("🖤 رازخانه"), KeyboardButton("📝 دیوار اجتماعی")],
+    [KeyboardButton("🎭 بازی‌ها"), KeyboardButton("🏆 امتیازها")],
+    [KeyboardButton("🕵️ ردپا"), KeyboardButton("💞 سازگاری")],
+    [KeyboardButton("🕰 نامه آینده"), KeyboardButton("⏳ پیام محوشونده")],
     [KeyboardButton("🛑 قطع گفتگو")]
 ], resize_keyboard=True, is_persistent=True)
 AGE_KB = ReplyKeyboardMarkup([[str(n) for n in range(i, min(i+5, 100))] for i in range(1, 100, 5)], resize_keyboard=True, is_persistent=True)
@@ -206,7 +239,10 @@ async def db():
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS longitude DOUBLE NULL",
                     "ALTER TABLE inbox ADD COLUMN IF NOT EXISTS kind VARCHAR(20) DEFAULT 'anonymous'",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS verified TINYINT(1) DEFAULT 0",
-                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS status_text VARCHAR(120) DEFAULT ''"
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS status_text VARCHAR(120) DEFAULT ''",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS points INT NOT NULL DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS personality VARCHAR(80) DEFAULT ''",
+                    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS disappear_seconds INT NOT NULL DEFAULT 0"
                 ]:
                     await cur.execute(migration)
     return pool
@@ -228,6 +264,7 @@ async def send_home(update, text="به همراز خوش اومدی 🌙\nاین
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
     await ensure_user(tg)
+    await deliver_capsules(tg, context)
     # Notify only configured owner/admin accounts whenever someone starts the bot.
     if tg not in ADMIN_IDS and ADMIN_IDS:
         person = update.effective_user
@@ -289,6 +326,7 @@ async def set_state(tg, state, data=""):
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
     await ensure_user(tg)
+    await deliver_capsules(tg, context)
     u = await get_user(tg)
     state = u["state"]
     context.user_data["skip_relay"] = bool(state)
@@ -296,7 +334,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not value:
         return
     if not state:
-        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🛑 قطع گفتگو": end_chat}
+        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "🛑 قطع گفتگو": end_chat}
         if value in menu:
             context.user_data["skip_relay"] = True
             await menu[value](update, context)
@@ -889,6 +927,76 @@ async def end_chat(update, context):
 
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"آیدی عددی تلگرامت:\n<code>{update.effective_user.id}</code>", parse_mode=ParseMode.HTML)
+
+
+TRUTH_PROMPTS = ["آخرین باری که دلت برای کسی تنگ شد کی بود؟","بزرگ‌ترین ترست در رابطه با آدم‌ها چیه؟","تا حالا از کسی خوشت اومده ولی نگفتی؟","چه چیزی باعث می‌شه سریع به یک نفر اعتماد کنی؟","یک راز بی‌خطر درباره خودت بگو."]
+DARE_PROMPTS = ["به یک نفر یک تعریف واقعی و محترمانه بگو.","سه آهنگ موردعلاقه‌ات رو معرفی کن.","یک خاطره خنده‌دار تعریف کن.","تا یک ساعت فقط با ایموجی جواب بده.","از یک منظره یا شیء اطرافت عکس بفرست؛ نه اطلاعات شخصی."]
+async def social_hub(update,context):
+    await update.effective_message.reply_text("📝 دیوار اجتماعی؛ یکی از بخش‌ها رو انتخاب کن.",reply_markup=kb([[("جمله‌ها و نقل‌قول‌ها","board:quote"),("موسیقی کاربران","board:music")],[("اتاق فیلم و سریال","board:room:film"),("اتاق موسیقی","board:room:music")],[("اتاق روان‌شناسی","board:room:psychology"),("بحث آزاد","board:room:free")]]))
+async def confession_board(update,context):
+    await update.effective_message.reply_text("🖤 رازخانه؛ اعتراف‌ها ناشناس منتشر می‌شن.",reply_markup=kb([[("دیدن اعتراف‌ها","board:confession"),("ثبت اعتراف","postnew:confession")]]))
+async def social_board(update,context,category):
+    p=await db()
+    rows=await p.fetch("SELECT s.id,s.body,(SELECT COUNT(*) FROM social_post_likes l WHERE l.post_id=s.id) likes FROM social_posts s WHERE s.category=$1 ORDER BY s.id DESC LIMIT 12",category)
+    title={"confession":"اعتراف‌های ناشناس","quote":"دیوار جمله‌ها","music":"پیشنهادهای موسیقی","room:film":"اتاق فیلم و سریال","room:music":"اتاق موسیقی","room:psychology":"اتاق روان‌شناسی","room:free":"بحث آزاد"}.get(category,"دیوار")
+    for x in rows:
+        author="ناشناس" if category=="confession" else "عضو همراز"
+        await update.effective_message.reply_text(f"#{x['id']} · {author}\n\n{esc(x['body'])}\n\n❤️ {x['likes']}",parse_mode=ParseMode.HTML,reply_markup=kb([[("❤️ پسند","postlike:"+str(x["id"])),("🚩 گزارش","postreport:"+str(x["id"]))]]))
+    labels={"confession":"ثبت اعتراف","quote":"نوشتن جمله","music":"معرفی آهنگ","room:film":"ارسال به اتاق","room:music":"ارسال به اتاق","room:psychology":"ارسال به اتاق","room:free":"ارسال به اتاق"}
+    await update.effective_message.reply_text("📝 "+title,reply_markup=kb([[(labels.get(category,"ارسال"),"postnew:"+category)],[("بازگشت","socialhub")]]))
+async def games_hub(update,context):
+    await update.effective_message.reply_text("🎭 بازی‌ها",reply_markup=kb([[("حقیقت","truth"),("جرئت","dare")],[("حدس بزن کیه","guesswho")],[("تست شخصیت","psy_start")]]))
+async def personality_question(update,context,index):
+    qs=[("وقتی با مسئله‌ای روبه‌رو می‌شی؟","با تحلیل حلش می‌کنم",2,"با حس و تجربه جلو می‌رم",1),("در جمع جدید؟","زود ارتباط می‌گیرم",2,"اول فضا رو می‌سنجم",1),("تعطیلی ایده‌آل؟","ماجراجویی و تجربه تازه",2,"آرامش و خلوت",0)]
+    q,a,sa,b,sb=qs[index]
+    await update.effective_message.reply_text("🎭 "+q,reply_markup=kb([[(a,f"psy:{index}:{sa}")],[(b,f"psy:{index}:{sb}")]]))
+async def compatibility_start(update,context):
+    await set_state(update.effective_user.id,"compat_target")
+    await update.effective_message.reply_text("شناسه عمومی طرف مقابل رو وارد کن (مثلاً HR12AB34).",reply_markup=ReplyKeyboardRemove())
+async def capsule_start(update,context):
+    await update.effective_message.reply_text("نامه برای آینده‌ات؛ زمان تحویل رو انتخاب کن.",reply_markup=kb([[("فردا","capsuledays:1"),("۷ روز دیگه","capsuledays:7")],[("۳۰ روز دیگه","capsuledays:30")]]))
+async def deliver_capsules(tg,context):
+    p=await db()
+    rows=await p.fetch("SELECT id,body FROM time_capsules WHERE user_id=$1 AND delivered=0 AND deliver_at<=NOW() ORDER BY id LIMIT 10",tg)
+    for row in rows:
+        await context.bot.send_message(tg,"🕰 نامه‌ای از گذشته برای تو:\n\n"+esc(row["body"]),parse_mode=ParseMode.HTML)
+        await p.execute("UPDATE time_capsules SET delivered=1 WHERE id=$1",row["id"])
+async def footprint(update,context):
+    tg=update.effective_user.id; p=await db()
+    views=await p.fetchval("SELECT COUNT(*) FROM profile_views WHERE viewed=$1",tg)
+    visitors=await p.fetchval("SELECT COUNT(DISTINCT viewer) FROM profile_views WHERE viewed=$1",tg)
+    likes=await p.fetchval("SELECT COUNT(*) FROM likes WHERE liked=$1",tg)
+    await update.effective_message.reply_text(f"🕵️ ردپای پروفایلت\n👁 بازدیدها: {views}\n👥 بازدیدکننده‌های متفاوت: {visitors}\n❤️ پسندها: {likes}\nهویت بازدیدکننده‌ها نمایش داده نمی‌شه.",reply_markup=HOME)
+async def leaderboard(update,context):
+    p=await db(); rows=await p.fetch("SELECT alias,public_id,points FROM users WHERE alias IS NOT NULL AND hidden=0 ORDER BY points DESC,online_at DESC LIMIT 10")
+    lines=[f"{i+1}. {esc(x['alias'])} · @{esc(x['public_id'])} — {x['points']} امتیاز" for i,x in enumerate(rows)]
+    await update.effective_message.reply_text("🏆 برترین اعضای همراز\n\n"+("\n".join(lines) if lines else "هنوز امتیازی ثبت نشده."),parse_mode=ParseMode.HTML,reply_markup=kb([[("🎯 مأموریت‌های روزانه","missions")],[("🏠 منو","home")]]))
+async def missions_menu(update,context):
+    tg=update.effective_user.id; p=await db()
+    checks=[("answer","پاسخ به سؤال روز","SELECT COUNT(*) FROM daily_answers WHERE user_id=$1 AND question_day=CURDATE()",1),("post","انتشار یک مطلب","SELECT COUNT(*) FROM social_posts WHERE author=$1 AND DATE(created_at)=CURDATE()",2),("views","دیدن سه پروفایل","SELECT COUNT(DISTINCT viewed) FROM profile_views WHERE viewer=$1 AND DATE(viewed_at)=CURDATE()",2)]
+    lines=[]
+    for key,label,sql,reward in checks:
+        count=await p.fetchval(sql,tg)
+        claimed=await p.fetchval("SELECT EXISTS(SELECT 1 FROM daily_missions WHERE user_id=$1 AND mission_day=CURDATE() AND mission_key=$2 AND claimed=1)",tg,key)
+        lines.append(("🏅 " if claimed else ("✅ " if count and (key!="views" or count>=3) else "⬜ "))+label+f" (+{reward})")
+    await update.effective_message.reply_text("🎯 مأموریت‌های روزانه\n\n"+"\n".join(lines),reply_markup=kb([[("جایزه سؤال","mission:answer"),("جایزه انتشار","mission:post")],[("جایزه بازدید","mission:views")]]))
+async def claim_mission(update,context,key):
+    tg=update.effective_user.id; p=await db()
+    configs={"answer":("SELECT COUNT(*) FROM daily_answers WHERE user_id=$1 AND question_day=CURDATE()",1,1),"post":("SELECT COUNT(*) FROM social_posts WHERE author=$1 AND DATE(created_at)=CURDATE()",2,1),"views":("SELECT COUNT(DISTINCT viewed) FROM profile_views WHERE viewer=$1 AND DATE(viewed_at)=CURDATE()",2,3)}
+    if key not in configs: await update.effective_message.reply_text("این مأموریت معتبر نیست."); return
+    sql,reward,needed=configs[key]; done=await p.fetchval(sql,tg)
+    if done<needed: await update.effective_message.reply_text("هنوز این مأموریت رو کامل نکردی."); return
+    exists=await p.fetchval("SELECT EXISTS(SELECT 1 FROM daily_missions WHERE user_id=$1 AND mission_day=CURDATE() AND mission_key=$2 AND claimed=1)",tg,key)
+    if exists: await update.effective_message.reply_text("جایزه امروز این مأموریت رو قبلاً گرفتی."); return
+    await p.execute("INSERT INTO daily_missions(user_id,mission_day,mission_key,reward,claimed) VALUES($1,CURDATE(),$2,$3,1) ON DUPLICATE KEY UPDATE claimed=1",tg,key,reward)
+    await p.execute("UPDATE users SET points=points+$2 WHERE tg_id=$1",tg,reward)
+    await update.effective_message.reply_text(f"🏅 {reward} امتیاز به حسابت اضافه شد!",reply_markup=HOME)
+async def disappearing_menu(update,context):
+    await update.effective_message.reply_text("⏳ مدت ماندگاری پیام‌های چت فعال رو انتخاب کن. پیام‌های این حالت در تاریخچه هم ذخیره نمی‌شن.",reply_markup=kb([[("خاموش","disappear:0"),("۱ دقیقه","disappear:60")],[("۵ دقیقه","disappear:300"),("۱ ساعت","disappear:3600")]]))
+async def delete_after(bot,chat_id,message_id,seconds):
+    await asyncio.sleep(seconds)
+    try: await bot.delete_message(chat_id=chat_id,message_id=message_id)
+    except Exception: log.info("Ephemeral message already unavailable")
 
 async def admin_reports(update, context):
     tg=update.effective_user.id
