@@ -85,6 +85,7 @@ CITY_FILE = os.path.join(os.path.dirname(__file__), "iran_cities.json")
 with open(CITY_FILE, "r", encoding="utf-8") as city_file:
     CITY_DATA = {item["province"]: item["cities"] for item in json.load(city_file)}
 PROVINCES = list(CITY_DATA)
+PROVINCE_KB = ReplyKeyboardMarkup([[KeyboardButton(x)] for x in PROVINCES], resize_keyboard=True, is_persistent=True)
 
 def city_keyboard(province, page=0):
     cities = CITY_DATA.get(province, [])
@@ -341,6 +342,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "edit_alias":
         await p.execute("UPDATE users SET alias=$2,state='' WHERE tg_id=$1", tg, value[:30])
         await update.message.reply_text("اسم مستعارت تغییر کرد.", reply_markup=HOME)
+    elif state == "edit_gender":
+        if value not in ("👩", "👨"):
+            await update.message.reply_text("یکی از گزینه‌های 👩 یا 👨 رو انتخاب کن.", reply_markup=GENDER_KB)
+            return
+        await p.execute("UPDATE users SET gender=$2,state='' WHERE tg_id=$1", tg, value)
+        await update.message.reply_text("جنسیت به‌روزرسانی شد.", reply_markup=HOME)
     elif state == "edit_city":
         await p.execute("UPDATE users SET city=$2,state='' WHERE tg_id=$1", tg, value[:60])
         await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
@@ -356,7 +363,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد.", reply_markup=HOME)
             try:
                 await context.bot.send_message(target, f"✉️ پیام مستقیم از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
-                    reply_markup=kb([[("👤 مشاهده پروفایل فرستنده", f"view:{tg}")]]))
+                    reply_markup=kb([[("👤 مشاهده پروفایل @" + sender['public_id'], f"view:{tg}")]]))
             except Exception:
                 pass
     elif state == "edit_bio":
