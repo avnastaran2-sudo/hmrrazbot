@@ -397,13 +397,22 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def discover(update, context):
     tg = update.effective_user.id
     p = await db()
+    mode = context.user_data.get("discover_filter", "online")
+    filters = kb([[("🟢 آنلاین‌ها","filter:online"),("📍 نزدیک من","filter:nearby")],
+                  [("👨 پسرها","filter:boy"),("👩 دخترها","filter:girl")],
+                  [("🏙 همشهری‌ها","filter:city")]])
+    await update.effective_message.reply_text("چه افرادی رو می‌خوای ببینی؟ فقط کاربران فعال در ۵ دقیقه اخیر نمایش داده می‌شن.", reply_markup=filters)
     rows = await p.fetch("""SELECT u.*, (SELECT COUNT(*) FROM likes l WHERE l.liked=u.tg_id) AS likes_count FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
       AND u.online_at >= NOW() - INTERVAL 5 MINUTE
+      AND ($2 <> 'boy' OR u.gender='👨')
+      AND ($2 <> 'girl' OR u.gender='👩')
+      AND ($2 <> 'city' OR u.city=(SELECT city FROM users WHERE tg_id=$1))
+      AND ($2 <> 'nearby' OR (u.latitude IS NOT NULL AND (6371 * ACOS(LEAST(1,COS(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * COS(RADIANS(u.latitude)) * COS(RADIANS(u.longitude) - RADIANS((SELECT longitude FROM users WHERE tg_id=$1))) + SIN(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * SIN(RADIANS(u.latitude)))) <= 50))
       AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=u.tg_id) OR (b.blocker=u.tg_id AND b.blocked=$1))
       AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.active=true AND (c.user1=$1 AND c.user2=u.tg_id OR c.user2=$1 AND c.user1=u.tg_id))
-      ORDER BY u.online_at DESC LIMIT 10""", tg)
+      ORDER BY u.online_at DESC LIMIT 10""", tg, mode)
     if not rows:
-        await update.effective_message.reply_text("فعلاً کسی برای آشنایی پیدا نشد. بعداً دوباره سر بزن.", reply_markup=HOME)
+        await update.effective_message.reply_text("فعلاً کاربر فعالی با این فیلتر پیدا نشد.", reply_markup=HOME)
         return
     for u in rows:
         text = f"👤 <b>{esc(u['alias'])}</b> | @{esc(u['public_id'] or '—')}\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
@@ -481,6 +490,16 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await set_state(tg,"edit_"+field); await q.message.reply_text("مقدار جدید رو بفرست.")
     elif data=="discover":
+        context.user_data["discover_filter"] = "online"
+        await discover(update,context)
+    elif data.startswith("filter:"):
+        mode = data.split(":",1)[1]
+        context.user_data["discover_filter"] = mode
+        me = await get_user(tg)
+        if mode == "nearby" and (me["latitude"] is None or me["longitude"] is None):
+            await q.message.reply_text("اول موقعیتت رو از ویرایش پروفایل ثبت کن."); return
+        if mode == "city" and not me["city"]:
+            await q.message.reply_text("اول شهرت رو در پروفایلت ثبت کن."); return
         await discover(update,context)
     elif data=="requests":
         await requests_menu(update,context)
@@ -582,10 +601,10 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not r:
             await q.message.reply_text("درخواست معتبر نیست یا یکی از شما در چت دیگری است."); return
         a=await get_user(sender_id); b=await get_user(tg)
-        await q.message.reply_text("چت شروع شد. پیام‌هات از طریق همراز ردوبدل می‌شن.")
-        for uid,other_alias in [(tg,a["alias"]),(sender_id,b["alias"])]:
+        await q.message.reply_text("چت ناشناس شروع شد. پیام‌هات از طریق همراز ردوبدل می‌شن.")
+        for uid in (tg, sender_id):
             try:
-                await context.bot.send_message(uid,f"🌙 درخواست پذیرفته شد. الان با «{esc(other_alias)}» در ارتباطی. پیام بفرست؛ برای پایان /end رو بزن.",parse_mode=ParseMode.HTML)
+                await context.bot.send_message(uid,"🌙 درخواست پذیرفته شد. الان به‌صورت ناشناس متصل شدی. پیام بفرست؛ برای پایان از دکمه «🛑 قطع گفتگو» استفاده کن.",reply_markup=HOME)
             except Exception:
                 log.warning("Could not notify chat participant %s", uid)
     elif data.startswith("decline:"):
@@ -629,9 +648,9 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         if message.text:
-            await context.bot.send_message(other,f"💬 <b>{esc(u['alias'])}:</b> {esc(message.text[:3000])}",parse_mode=ParseMode.HTML)
+            await context.bot.send_message(other,f"💬 <b>پیام ناشناس:</b> {esc(message.text[:3000])}",parse_mode=ParseMode.HTML)
         elif message.photo:
-            await context.bot.send_photo(other,message.photo[-1].file_id,caption=f"از طرف {esc(u['alias'])}")
+            await context.bot.send_photo(other,message.photo[-1].file_id,caption="📷 پیام ناشناس")
         elif message.voice:
             await context.bot.send_voice(other,message.voice.file_id)
         elif message.video:
