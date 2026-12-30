@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import re
 import asyncmy
 from asyncmy.cursors import DictCursor
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
 
@@ -25,7 +25,7 @@ pool = None
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
- tg_id BIGINT PRIMARY KEY, alias VARCHAR(120), age INT, city VARCHAR(255),
+ tg_id BIGINT PRIMARY KEY, alias VARCHAR(120), public_id VARCHAR(16) UNIQUE, age INT, city VARCHAR(255), latitude DOUBLE NULL, longitude DOUBLE NULL,
  bio TEXT DEFAULT '', interests TEXT DEFAULT '', gender VARCHAR(40) DEFAULT '', photo_id TEXT,
  state VARCHAR(80) DEFAULT '', state_data TEXT DEFAULT '', link_token VARCHAR(80) UNIQUE,
  online_at DATETIME DEFAULT CURRENT_TIMESTAMP, hidden TINYINT(1) DEFAULT 0,
@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS reports (
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS inbox (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, owner BIGINT NOT NULL, sender BIGINT NOT NULL,
- body TEXT, status VARCHAR(30) DEFAULT 'new', created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ body TEXT, kind VARCHAR(20) DEFAULT 'anonymous', status VARCHAR(30) DEFAULT 'new', created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  INDEX inbox_owner_idx (owner, status),
  FOREIGN KEY (owner) REFERENCES users(tg_id) ON DELETE CASCADE,
  FOREIGN KEY (sender) REFERENCES users(tg_id) ON DELETE CASCADE
@@ -72,9 +72,17 @@ CREATE TABLE IF NOT EXISTS inbox (
 def kb(rows):
     return InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d) for t,d in row] for row in rows])
 
-HOME = kb([[("👤 پروفایل من","profile"),("🔎 پیدا کردن آدم‌ها","discover")],
-           [("💌 درخواست‌های چت","requests"),("📥 صندوق پیام","inbox")],
-           [("🔗 لینک ناشناس من","mylink"),("⚙️ تنظیمات","settings")]])
+HOME = ReplyKeyboardMarkup([
+    [KeyboardButton("👤 پروفایل من"), KeyboardButton("🔎 پیدا کردن آدم‌ها")],
+    [KeyboardButton("💌 درخواست‌های چت"), KeyboardButton("📥 صندوق پیام")],
+    [KeyboardButton("🔗 لینک ناشناس من"), KeyboardButton("⚙️ تنظیمات")],
+    [KeyboardButton("🛑 قطع گفتگو")]
+], resize_keyboard=True, is_persistent=True)
+AGE_KB = ReplyKeyboardMarkup([[str(n) for n in range(i, min(i+5, 100))] for i in range(1, 100, 5)], resize_keyboard=True, is_persistent=True)
+GENDER_KB = ReplyKeyboardMarkup([[KeyboardButton("👩"), KeyboardButton("👨")]], resize_keyboard=True, one_time_keyboard=True)
+PROVINCES = ["آذربایجان شرقی","آذربایجان غربی","اردبیل","اصفهان","البرز","ایلام","بوشهر","تهران","چهارمحال و بختیاری","خراسان جنوبی","خراسان رضوی","خراسان شمالی","خوزستان","زنجان","سمنان","سیستان و بلوچستان","فارس","قزوین","قم","کردستان","کرمان","کرمانشاه","کهگیلویه و بویراحمد","گلستان","گیلان","لرستان","مازندران","مرکزی","هرمزگان","همدان","یزد"]
+PROVINCE_KB = ReplyKeyboardMarkup([[x] for x in PROVINCES], resize_keyboard=True, is_persistent=True)
+LOC_KB = ReplyKeyboardMarkup([[KeyboardButton("📍 ارسال موقعیت", request_location=True)], [KeyboardButton("رد")]], resize_keyboard=True, one_time_keyboard=True)
 
 class MariaPool:
     def __init__(self, raw):
