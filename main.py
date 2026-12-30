@@ -158,6 +158,13 @@ async def db():
             async with conn.cursor() as cur:
                 for statement in [x.strip() for x in SCHEMA.split(";") if x.strip()]:
                     await cur.execute(statement)
+                for migration in [
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS public_id VARCHAR(16) NULL UNIQUE",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS latitude DOUBLE NULL",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS longitude DOUBLE NULL",
+                    "ALTER TABLE inbox ADD COLUMN IF NOT EXISTS kind VARCHAR(20) DEFAULT 'anonymous'"
+                ]:
+                    await cur.execute(migration)
     return pool
 
 async def get_user(tg):
@@ -168,7 +175,7 @@ async def ensure_user(tg):
     p = await db()
     await p.execute("INSERT INTO users(tg_id,link_token) VALUES($1,$2) ON CONFLICT(tg_id) DO NOTHING",
                     tg, secrets.token_urlsafe(9))
-    await p.execute("UPDATE users SET online_at=now() WHERE tg_id=$1", tg)
+    await p.execute("UPDATE users SET online_at=now(), public_id=COALESCE(public_id,$2) WHERE tg_id=$1", tg, "HR"+secrets.token_hex(3).upper())
 
 async def send_home(update, text="به همراز خوش اومدی 🌙\nاینجا می‌تونی بدون نمایش آیدی و شماره، با آدم‌ها آشنا بشی."):
     target = update.effective_message
@@ -248,16 +255,38 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("اسم مستعار حداکثر ۳۰ کاراکتر باشه.")
             return
         await p.execute("UPDATE users SET alias=$2,state='set_age' WHERE tg_id=$1", tg, value)
-        await update.message.reply_text("چند سالته؟ فقط عدد بفرست؛ می‌تونی ۰ بزنی تا نمایش داده نشه.")
+        await update.message.reply_text("چند سالته؟ از دکمه‌های پایین انتخاب کن (۱ تا ۹۹).", reply_markup=AGE_KB)
     elif state == "set_age":
-        if not value.isdigit() or not 0 <= int(value) <= 99:
-            await update.message.reply_text("سن رو به‌صورت عدد بین ۰ تا ۹۹ بفرست.")
+        if not value.isdigit() or not 1 <= int(value) <= 99:
+            await update.message.reply_text("سن رو با دکمه‌های ۱ تا ۹۹ انتخاب کن.", reply_markup=AGE_KB)
             return
-        await p.execute("UPDATE users SET age=$2,state='set_city' WHERE tg_id=$1", tg, int(value) or None)
-        await update.message.reply_text("اسم شهر یا «رد» رو بفرست.")
+        await p.execute("UPDATE users SET age=$2,state='set_city' WHERE tg_id=$1", tg, int(value))
+        await update.message.reply_text("استانت رو انتخاب کن؛ بعد نام شهرت رو وارد می‌کنی.", reply_markup=PROVINCE_KB)
     elif state == "set_city":
-        await p.execute("UPDATE users SET city=$2,state='set_bio' WHERE tg_id=$1", tg, "" if value=="رد" else value[:60])
-        await update.message.reply_text("یه بیوی کوتاه بنویس یا «رد» بفرست.")
+        if value == "رد":
+            await p.execute("UPDATE users SET city='',state='set_gender' WHERE tg_id=$1", tg)
+            await update.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
+        elif value in PROVINCES:
+            await set_state(tg, "set_city_name", value)
+            await update.message.reply_text(f"اسم شهرت در استان {value} رو بنویس.")
+        else:
+            await update.message.reply_text("اول یکی از استان‌های فهرست رو انتخاب کن.", reply_markup=PROVINCE_KB)
+    elif state == "set_city_name":
+        province = u["state_data"]
+        await p.execute("UPDATE users SET city=$2,state='set_gender',state_data='' WHERE tg_id=$1", tg, value[:60] + "، " + province)
+        await update.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
+    elif state == "set_gender":
+        if value not in ("👩", "👨"):
+            await update.message.reply_text("یکی از دو گزینه 👩 یا 👨 رو انتخاب کن.", reply_markup=GENDER_KB)
+            return
+        await p.execute("UPDATE users SET gender=$2,state='set_location' WHERE tg_id=$1", tg, value)
+        await update.message.reply_text("برای پیدا کردن افراد نزدیک، موقعیتت رو بفرست. موقعیت دقیق به دیگران نمایش داده نمی‌شه؛ می‌تونی رد کنی.", reply_markup=LOC_KB)
+    elif state == "set_location":
+        if value == "رد":
+            await p.execute("UPDATE users SET state='set_bio' WHERE tg_id=$1", tg)
+            await update.message.reply_text("یه بیوی کوتاه بنویس یا «رد» بفرست.")
+        else:
+            await update.message.reply_text("از دکمه «📍 ارسال موقعیت» استفاده کن یا «رد» رو بزن.", reply_markup=LOC_KB)
     elif state == "set_bio":
         await p.execute("UPDATE users SET bio=$2,state='set_interests' WHERE tg_id=$1", tg, "" if value=="رد" else value[:250])
         await update.message.reply_text("علایقت رو با کاما جدا کن یا «رد» بفرست.")
@@ -276,6 +305,21 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "edit_city":
         await p.execute("UPDATE users SET city=$2,state='' WHERE tg_id=$1", tg, value[:60])
         await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state == "direct_message":
+        target = int(u["state_data"])
+        blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, target)
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        if blocked:
+            await update.message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.", reply_markup=HOME)
+        else:
+            await p.execute("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct')", target, tg, value[:3000])
+            sender = await get_user(tg)
+            await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد.", reply_markup=HOME)
+            try:
+                await context.bot.send_message(target, f"✉️ پیام مستقیم از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
+                    reply_markup=kb([[("👤 مشاهده پروفایل فرستنده", f"view:{tg}")]]))
+            except Exception:
+                pass
     elif state == "edit_bio":
         await p.execute("UPDATE users SET bio=$2,state='' WHERE tg_id=$1", tg, value[:250])
         await update.message.reply_text("بیوت به‌روزرسانی شد.", reply_markup=HOME)
