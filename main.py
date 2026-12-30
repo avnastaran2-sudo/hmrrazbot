@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS users (
  tg_id BIGINT PRIMARY KEY, alias VARCHAR(120), public_id VARCHAR(16) UNIQUE, age INT, city VARCHAR(255), latitude DOUBLE NULL, longitude DOUBLE NULL,
  bio TEXT DEFAULT '', interests TEXT DEFAULT '', gender VARCHAR(40) DEFAULT '', photo_id TEXT,
  state VARCHAR(80) DEFAULT '', state_data TEXT DEFAULT '', link_token VARCHAR(80) UNIQUE,
- online_at DATETIME DEFAULT CURRENT_TIMESTAMP, hidden TINYINT(1) DEFAULT 0,
+ online_at DATETIME DEFAULT CURRENT_TIMESTAMP, hidden TINYINT(1) DEFAULT 0, verified TINYINT(1) DEFAULT 0, status_text VARCHAR(120) DEFAULT '',
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS requests (
@@ -68,6 +68,26 @@ CREATE TABLE IF NOT EXISTS inbox (
  FOREIGN KEY (owner) REFERENCES users(tg_id) ON DELETE CASCADE,
  FOREIGN KEY (sender) REFERENCES users(tg_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS chat_messages (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, chat_id BIGINT NOT NULL, sender BIGINT NOT NULL,
+ content_type VARCHAR(30) NOT NULL, body TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ INDEX chat_history_idx (chat_id,id)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS friends (
+ user1 BIGINT NOT NULL, user2 BIGINT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(user1,user2)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS random_queue (
+ tg_id BIGINT PRIMARY KEY, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS daily_answers (
+ user_id BIGINT NOT NULL, question_day DATE NOT NULL, answer TEXT,
+ PRIMARY KEY(user_id,question_day)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS verification_requests (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, status VARCHAR(20) DEFAULT 'pending',
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE KEY verify_user_once (user_id,status)
+) ENGINE=InnoDB;
 """
 
 def kb(rows):
@@ -77,6 +97,8 @@ HOME = ReplyKeyboardMarkup([
     [KeyboardButton("👤 پروفایل من"), KeyboardButton("🔎 پیدا کردن آدم‌ها")],
     [KeyboardButton("💌 درخواست‌های چت"), KeyboardButton("📥 صندوق پیام")],
     [KeyboardButton("🔗 لینک ناشناس من"), KeyboardButton("⚙️ تنظیمات")],
+    [KeyboardButton("👥 دوستان"), KeyboardButton("📜 تاریخچه چت")],
+    [KeyboardButton("🎲 چت تصادفی"), KeyboardButton("❓ سؤال روز")],
     [KeyboardButton("🛑 قطع گفتگو")]
 ], resize_keyboard=True, is_persistent=True)
 AGE_KB = ReplyKeyboardMarkup([[str(n) for n in range(i, min(i+5, 100))] for i in range(1, 100, 5)], resize_keyboard=True, is_persistent=True)
@@ -181,7 +203,9 @@ async def db():
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS public_id VARCHAR(16) NULL UNIQUE",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS latitude DOUBLE NULL",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS longitude DOUBLE NULL",
-                    "ALTER TABLE inbox ADD COLUMN IF NOT EXISTS kind VARCHAR(20) DEFAULT 'anonymous'"
+                    "ALTER TABLE inbox ADD COLUMN IF NOT EXISTS kind VARCHAR(20) DEFAULT 'anonymous'",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS verified TINYINT(1) DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS status_text VARCHAR(120) DEFAULT ''"
                 ]:
                     await cur.execute(migration)
     return pool
@@ -242,7 +266,9 @@ async def profile_text(tg):
             f"📍 شهر: {esc(u['city'] or 'ثبت نشده')}\n"
             f"📝 درباره من: {esc(u['bio'] or '—')}\n"
             f"✨ علایق: {esc(u['interests'] or '—')}\n"
-            f"👥 جنسیت: {esc(u['gender'] or 'نمایش داده نمی‌شود')}")
+            f"👥 جنسیت: {esc(u['gender'] or 'نمایش داده نمی‌شود')}\n"
+            f"✨ وضعیت: {esc(u.get('status_text') or '—')}\n"
+            f"🏅 نشان: {'☑️ تأییدشده' if u.get('verified') else '🌱 عضو همراز'}")
 def esc(s):
     from html import escape
     return escape(str(s or ""))
@@ -269,7 +295,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not value:
         return
     if not state:
-        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "🛑 قطع گفتگو": end_chat}
+        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "🛑 قطع گفتگو": end_chat}
         if value in menu:
             context.user_data["skip_relay"] = True
             await menu[value](update, context)
@@ -393,6 +419,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "edit_bio":
         await p.execute("UPDATE users SET bio=$2,state='' WHERE tg_id=$1", tg, value[:250])
         await update.message.reply_text("بیوت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state == "daily_answer":
+        await p.execute("INSERT INTO daily_answers(user_id,question_day,answer) VALUES($1,CURDATE(),$2) ON DUPLICATE KEY UPDATE answer=VALUES(answer)", tg, value[:700])
+        await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
+        chat = await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1", tg)
+        await update.message.reply_text("جوابت برای سؤال امروز ثبت شد 🌙", reply_markup=HOME)
+        if chat:
+            other = chat["user2"] if chat["user1"] == tg else chat["user1"]
+            try: await context.bot.send_message(other, f"❓ جواب ناشناس هم‌صحبتت به سؤال امروز:\\n{esc(value[:700])}", parse_mode=ParseMode.HTML)
+            except Exception: pass
     elif state == "edit_interests":
         await p.execute("UPDATE users SET interests=$2,state='' WHERE tg_id=$1", tg, value[:200])
         await update.message.reply_text("علایقت به‌روزرسانی شد.", reply_markup=HOME)
@@ -517,8 +552,70 @@ async def mylink(update, context):
 async def settings(update, context):
     await update.effective_message.reply_text("⚙️ تنظیمات حریم خصوصی",reply_markup=kb([
       [("🙈 مخفی/نمایان کردن پروفایل","togglehidden")],
+      [("📍 پاک کردن موقعیت","clear_location"),("☑️ درخواست تأیید","verifyme")],
       [("🚫 کاربران بلاک‌شده","blocked"),("🗑 حذف حساب","deleteconfirm")],
       [("🏠 منو","home")]]))
+
+async def friends_menu(update, context):
+    tg=update.effective_user.id; p=await db()
+    rows=await p.fetch("SELECT u.alias,u.public_id,u.age,u.city FROM friends f JOIN users u ON u.tg_id=IF(f.user1=$1,f.user2,f.user1) WHERE f.user1=$1 OR f.user2=$1 ORDER BY f.created_at DESC LIMIT 50",tg)
+    if not rows:
+        await update.effective_message.reply_text("هنوز دوستی ثبت‌شده‌ای نداری؛ لایک دوطرفه اینجا ذخیره می‌شه.",reply_markup=HOME); return
+    for x in rows:
+        await update.effective_message.reply_text(f"💚 {esc(x['alias'])} | @{esc(x['public_id'])}\\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML)
+
+async def history_menu(update, context):
+    tg=update.effective_user.id; p=await db()
+    rows=await p.fetch("SELECT m.sender,m.content_type,m.body FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE c.user1=$1 OR c.user2=$1 ORDER BY m.id DESC LIMIT 25",tg)
+    if not rows:
+        await update.effective_message.reply_text("هنوز سابقه‌ای از چت‌هات ثبت نشده.",reply_markup=HOME); return
+    lines=[]
+    for r in reversed(rows):
+        who="تو" if r["sender"]==tg else "طرف مقابل"
+        lines.append(f"{who}: {esc(r['body'] or '['+r['content_type']+']')[:180]}")
+    await update.effective_message.reply_text("📜 آخرین پیام‌های ذخیره‌شده:\\n\\n"+"\\n".join(lines),parse_mode=ParseMode.HTML,reply_markup=HOME)
+
+def daily_question_text():
+    prompts=["اگه می‌تونستی یک خاطره رو دوباره زندگی کنی، کدوم بود؟","چه ویژگی‌ای باعث می‌شه به یک نفر اعتماد کنی؟","یک چیز کوچیک که روزت رو می‌سازه چیه؟","ترجیح می‌دی عشق آروم داشته باشی یا هیجان‌انگیز؟","اگه یک روز کاملاً آزاد داشته باشی، چطور می‌گذرونیش؟","چه چیزی رو دوست داری آدم‌ها بیشتر درباره‌ات بدونن؟","بهترین تعریفی که تا حالا شنیدی چی بوده؟"]
+    return prompts[datetime.now(timezone.utc).timetuple().tm_yday % len(prompts)]
+
+async def daily_question(update, context):
+    tg=update.effective_user.id; p=await db(); question=daily_question_text()
+    old=await p.fetchrow("SELECT answer FROM daily_answers WHERE user_id=$1 AND question_day=CURDATE()",tg)
+    if old:
+        await update.effective_message.reply_text(f"❓ سؤال امروز:\\n{question}\\n\\nجواب تو: {esc(old['answer'])}",parse_mode=ParseMode.HTML,reply_markup=HOME); return
+    await set_state(tg,"daily_answer")
+    await update.effective_message.reply_text(f"❓ سؤال امروز:\\n{question}\\n\\nجوابت رو بنویس تا ثبتش کنم؛ اگر چت فعالی داشته باشی، ناشناس برای هم‌صحبتت هم فرستاده می‌شه.",reply_markup=ReplyKeyboardRemove())
+
+async def random_chat(update, context):
+    tg=update.effective_user.id; p=await db()
+    active=await p.fetchrow("SELECT id FROM chats WHERE active=1 AND (user1=$1 OR user2=$1) LIMIT 1",tg)
+    if active:
+        await update.effective_message.reply_text("الان یک گفتگوی فعال داری؛ اول اون رو تموم کن.",reply_markup=HOME); return
+    await p.execute("DELETE FROM random_queue WHERE tg_id=$1",tg)
+    peer=await p.fetchrow("SELECT q.tg_id FROM random_queue q JOIN users u ON u.tg_id=q.tg_id WHERE q.tg_id<>$1 AND u.hidden=0 AND u.alias IS NOT NULL AND u.online_at>=NOW()-INTERVAL 5 MINUTE AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=q.tg_id) OR (b.blocker=q.tg_id AND b.blocked=$1)) ORDER BY q.created_at LIMIT 1",tg)
+    if peer:
+        other=peer["tg_id"]; await p.execute("DELETE FROM random_queue WHERE tg_id IN ($1,$2)",tg,other)
+        await p.execute("INSERT INTO chats(user1,user2) VALUES($1,$2)",tg,other)
+        for uid in (tg,other):
+            try: await context.bot.send_message(uid,"🎲 یک هم‌صحبت پیدا شد! چت ناشناس شروع شد. برای پایان از «🛑 قطع گفتگو» استفاده کن.",reply_markup=HOME)
+            except Exception: pass
+    else:
+        await p.execute("INSERT INTO random_queue(tg_id) VALUES($1) ON DUPLICATE KEY UPDATE created_at=CURRENT_TIMESTAMP",tg)
+        await update.effective_message.reply_text("⏳ وارد صف شدی؛ به محض پیدا شدن یک نفر وصل می‌شی.",reply_markup=kb([[("❌ خروج از صف","random_cancel")]]))
+
+async def admin_panel(update, context):
+    tg=update.effective_user.id
+    if tg not in ADMIN_IDS: return
+    p=await db()
+    users=await p.fetchval("SELECT COUNT(*) FROM users")
+    active=await p.fetchval("SELECT COUNT(*) FROM users WHERE online_at>=NOW()-INTERVAL 5 MINUTE")
+    chats=await p.fetchval("SELECT COUNT(*) FROM chats WHERE active=1")
+    reports=await p.fetchval("SELECT COUNT(*) FROM reports")
+    pending=await p.fetch("SELECT v.id,u.public_id,u.alias FROM verification_requests v JOIN users u ON u.tg_id=v.user_id WHERE v.status='pending' ORDER BY v.id DESC LIMIT 10")
+    await update.effective_message.reply_text(f"🛠 پنل مدیریت همراز\\n👤 کاربران: {users}\\n🟢 فعال در ۵ دقیقه اخیر: {active}\\n💬 چت‌های فعال: {chats}\\n🚩 گزارش‌ها: {reports}",reply_markup=kb([[("درخواست‌های تأیید","admin_verifications")]]))
+    for v in pending:
+        await update.effective_message.reply_text(f"☑️ {esc(v['alias'])} | @{esc(v['public_id'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("تأیید","verifyok:"+str(v["id"]))]]))
 
 async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q=update.callback_query; await q.answer()
@@ -544,6 +641,31 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("نمی‌تونی به خودت پیام بدی."); return
         await set_state(tg, "direct_message", str(target))
         await q.message.reply_text("پیامت رو بنویس؛ آیدی حروفی تو همراه پیام برای گیرنده نمایش داده می‌شه.", reply_markup=ReplyKeyboardRemove())
+    elif data=="friends": await friends_menu(update,context)
+    elif data=="history": await history_menu(update,context)
+    elif data=="random": await random_chat(update,context)
+    elif data=="random_cancel":
+        await p.execute("DELETE FROM random_queue WHERE tg_id=$1",tg)
+        await q.message.reply_text("از صف چت تصادفی خارج شدی.",reply_markup=HOME)
+    elif data=="daily": await daily_question(update,context)
+    elif data=="starter":
+        prompts=["اگه می‌تونستی همین الان هرجای دنیا باشی، کجا بودی؟","چه چیزی سریع حالت رو خوب می‌کنه؟","آخرین چیزی که واقعاً ذوقت رو زیاد کرد چی بود؟","آدم‌ها معمولاً چه چیزی رو درباره‌ات اشتباه حدس می‌زنن؟","ترجیح می‌دی شب‌گردی یا صبح زود؟"]
+        await q.message.reply_text("💬 شروع‌کننده مکالمه:\\n"+secrets.choice(prompts),reply_markup=kb([[ ("یکی دیگه 🎲","starter") ]]))
+    elif data=="verifyme":
+        await p.execute("INSERT INTO verification_requests(user_id,status) VALUES($1,'pending') ON DUPLICATE KEY UPDATE created_at=CURRENT_TIMESTAMP",tg)
+        await q.message.reply_text("درخواست نشان تأییدت ثبت شد؛ بعد از بررسی مدیر نتیجه اعلام می‌شه.",reply_markup=HOME)
+        for admin_id in ADMIN_IDS:
+            try: await context.bot.send_message(admin_id,f"🔎 درخواست تأیید از کاربر <code>{tg}</code>",parse_mode=ParseMode.HTML)
+            except Exception: pass
+    elif data.startswith("verifyok:"):
+        if tg not in ADMIN_IDS: await q.answer("دسترسی مدیر لازم است.",show_alert=True); return
+        vid=int(data.split(":")[1]); req=await p.fetchrow("SELECT user_id FROM verification_requests WHERE id=$1 AND status='pending'",vid)
+        if req:
+            await p.execute("UPDATE users SET verified=1 WHERE tg_id=$1",req["user_id"])
+            await p.execute("UPDATE verification_requests SET status='approved' WHERE id=$1",vid)
+            await context.bot.send_message(req["user_id"],"☑️ پروفایلت تأیید شد.")
+            await q.message.reply_text("نشان تأیید فعال شد.")
+    elif data=="adminpanel": await admin_panel(update,context)
     elif data=="editprofile":
         await q.message.reply_text("کدوم بخش رو تغییر بدیم؟",reply_markup=kb([[("اسم","edit:alias"),("شهر","edit:city")],[("بیو","edit:bio"),("علایق","edit:interests")],[("جنسیت","edit:gender"),("موقعیت","edit:location")],[("عکس پروفایل","edit:photo")]]))
     elif data.startswith("edit:"):
@@ -581,11 +703,17 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data=="togglehidden":
         await p.execute("UPDATE users SET hidden=NOT hidden WHERE tg_id=$1",tg)
         u=await get_user(tg); await q.message.reply_text("پروفایلت "+("مخفی شد." if u["hidden"] else "دوباره نمایان شد."),reply_markup=HOME)
+    elif data=="clear_location":
+        await p.execute("UPDATE users SET latitude=NULL,longitude=NULL WHERE tg_id=$1",tg)
+        await q.message.reply_text("موقعیت ذخیره‌شده پاک شد.",reply_markup=HOME)
     elif data=="deleteconfirm":
         await q.message.reply_text("حذف کامل پروفایل، پیام‌ها و ارتباط‌ها برگشت‌پذیر نیست.",reply_markup=kb([[("بله، حذف کن","deleteyes"),("انصراف","settings")]]))
     elif data=="deleteyes":
         await p.execute("DELETE FROM users WHERE tg_id=$1",tg)
         await q.message.reply_text("حسابت حذف شد. برای شروع دوباره /start رو بزن.")
+    elif data=="admin_verifications":
+        if tg not in ADMIN_IDS: await q.answer("دسترسی مدیر لازم است.",show_alert=True); return
+        await admin_panel(update,context)
     elif data=="blocked":
         rows=await p.fetch("SELECT u.tg_id,u.alias FROM blocks b JOIN users u ON u.tg_id=b.blocked WHERE b.blocker=$1",tg)
         if not rows: await q.message.reply_text("لیست بلاک خالیه.")
@@ -612,6 +740,13 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("لایکت برداشته شد.")
         else:
             await p.execute("INSERT INTO likes(liker,liked) VALUES($1,$2) ON DUPLICATE KEY UPDATE liker=liker", tg, other)
+            mutual=await p.fetchval("SELECT EXISTS(SELECT 1 FROM likes WHERE liker=$1 AND liked=$2)",other,tg)
+            if mutual:
+                a,b=sorted((tg,other))
+                await p.execute("INSERT INTO friends(user1,user2) VALUES($1,$2) ON DUPLICATE KEY UPDATE user1=user1",a,b)
+                await q.message.reply_text("💚 مچ دوطرفه شد! شما به فهرست دوستان هم اضافه شدید.")
+                try: await context.bot.send_message(other,"💚 یک مچ دوطرفه جدید داری! از بخش دوستان همراز ببینش.")
+                except Exception: pass
             await q.answer("لایک ثبت شد ❤️")
     elif data.startswith("request:"):
         try:
@@ -716,22 +851,19 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text("این گفتگو در دسترس نیست.")
         return
     try:
-        if message.text:
-            await context.bot.send_message(other,f"💬 <b>پیام ناشناس:</b> {esc(message.text[:3000])}",parse_mode=ParseMode.HTML)
-        elif message.photo:
-            await context.bot.send_photo(other,message.photo[-1].file_id,caption="📷 پیام ناشناس")
-        elif message.voice:
-            await context.bot.send_voice(other,message.voice.file_id)
-        elif message.video:
-            await context.bot.send_video(other,message.video.file_id)
-        else:
-            await message.reply_text("این نوع پیام فعلاً پشتیبانی نمی‌شه.")
+        content_type="text" if message.text else ("photo" if message.photo else ("voice" if message.voice else ("video" if message.video else ("sticker" if message.sticker else ("document" if message.document else ("audio" if message.audio else ("animation" if message.animation else ("video_note" if message.video_note else "other"))))))))
+        body=(message.text or message.caption or "")[:1000]
+        if content_type not in ("text","photo","voice","video","sticker","document","audio","animation","video_note"):
+            await message.reply_text("این نوع پیام فعلاً پشتیبانی نمی‌شه."); return
+        await p.execute("INSERT INTO chat_messages(chat_id,sender,content_type,body) VALUES($1,$2,$3,$4)",chat["id"],tg,content_type,body)
+        await message.copy(chat_id=other)
     except Exception:
         log.exception("Relay failed from user %s to %s",tg,other)
         await message.reply_text("ارسال پیام انجام نشد؛ ممکنه طرف مقابل ربات رو متوقف کرده باشه.")
 
 async def end_chat(update, context):
     tg=update.effective_user.id; p=await db()
+    await p.execute("DELETE FROM random_queue WHERE tg_id=$1",tg)
     chat=await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
     if not chat: await update.message.reply_text("چت فعالی نداری.",reply_markup=HOME); return
     other=chat["user2"] if chat["user1"]==tg else chat["user1"]
@@ -762,6 +894,7 @@ def main():
     app.add_handler(CommandHandler("profile",profile))
     app.add_handler(CommandHandler("end",end_chat))
     app.add_handler(CommandHandler("reports",admin_reports))
+    app.add_handler(CommandHandler("admin",admin_panel))
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.LOCATION & ~filters.COMMAND,on_location))
