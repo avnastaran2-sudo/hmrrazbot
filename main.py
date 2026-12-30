@@ -79,12 +79,12 @@ class MariaPool:
     async def _query(self, query, args, kind):
         returning = "RETURNING id" in query.upper()
         query = query.replace(" RETURNING id", "")
-        if "ON CONFLICT(sender, receiver) DO UPDATE SET status='pending',created_at=now()" in query:
-            query = query.replace("ON CONFLICT(sender, receiver) DO UPDATE SET status='pending',created_at=now()", "ON DUPLICATE KEY UPDATE status='pending',created_at=CURRENT_TIMESTAMP")
-        elif "ON CONFLICT(tg_id) DO NOTHING" in query:
-            query = query.replace("ON CONFLICT(tg_id) DO NOTHING", "ON DUPLICATE KEY UPDATE tg_id=tg_id")
-        elif "ON CONFLICT DO NOTHING" in query:
-            query = query.replace("ON CONFLICT DO NOTHING", "ON DUPLICATE KEY UPDATE blocker=blocker")
+        if re.search(r"ON CONFLICT\\s*\\(sender\\s*,\\s*receiver\\)", query, re.I):
+            query = re.sub(r"ON CONFLICT\\s*\\(sender\\s*,\\s*receiver\\)\\s*DO UPDATE SET status='pending',created_at=now\\(\\)", "ON DUPLICATE KEY UPDATE status='pending',created_at=CURRENT_TIMESTAMP", query, flags=re.I)
+        elif re.search(r"ON CONFLICT\\s*\\(tg_id\\)\\s*DO NOTHING", query, re.I):
+            query = re.sub(r"ON CONFLICT\\s*\\(tg_id\\)\\s*DO NOTHING", "ON DUPLICATE KEY UPDATE tg_id=tg_id", query, flags=re.I)
+        elif re.search(r"ON CONFLICT\\s+DO NOTHING", query, re.I):
+            query = re.sub(r"ON CONFLICT\\s+DO NOTHING", "ON DUPLICATE KEY UPDATE blocker=blocker", query, flags=re.I)
         ordered = []
         def param(match):
             ordered.append(args[int(match.group(1))-1])
