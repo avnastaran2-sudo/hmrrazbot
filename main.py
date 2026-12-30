@@ -4,13 +4,18 @@ import secrets
 import logging
 from datetime import datetime, timezone
 
-import asyncpg
+import asyncmy
+from asyncmy.cursors import DictCursor
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
-DATABASE_URL = os.environ["DATABASE_URL"]
+MYSQL_HOST = os.getenv("MYSQL_HOST", "localhost")
+MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
+MYSQL_USER = os.environ["MYSQL_USER"]
+MYSQL_PASSWORD = os.environ["MYSQL_PASSWORD"]
+MYSQL_DATABASE = os.environ["MYSQL_DATABASE"]
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 BOT_USERNAME = os.getenv("BOT_USERNAME", "hmrrazbot")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -19,39 +24,41 @@ pool = None
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
- tg_id BIGINT PRIMARY KEY, alias TEXT, age INT, city TEXT, bio TEXT DEFAULT '',
- interests TEXT DEFAULT '', gender TEXT DEFAULT '', photo_id TEXT,
- state TEXT DEFAULT '', state_data TEXT DEFAULT '', link_token TEXT UNIQUE,
- online_at TIMESTAMPTZ DEFAULT now(), hidden BOOLEAN DEFAULT false,
- created_at TIMESTAMPTZ DEFAULT now()
-);
+ tg_id BIGINT PRIMARY KEY, alias VARCHAR(120), age INT, city VARCHAR(255), bio TEXT,
+ interests TEXT, gender VARCHAR(40), photo_id TEXT, state VARCHAR(80), state_data TEXT,
+ link_token VARCHAR(80) UNIQUE, online_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ hidden TINYINT(1) DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS requests (
- id BIGSERIAL PRIMARY KEY, sender BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
- receiver BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
- status TEXT DEFAULT 'pending', created_at TIMESTAMPTZ DEFAULT now(),
- UNIQUE(sender, receiver)
-);
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, sender BIGINT, receiver BIGINT,
+ status VARCHAR(30) DEFAULT 'pending', created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY requests_sender_receiver (sender, receiver),
+ FOREIGN KEY (sender) REFERENCES users(tg_id) ON DELETE CASCADE,
+ FOREIGN KEY (receiver) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS chats (
- id BIGSERIAL PRIMARY KEY, user1 BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
- user2 BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
- active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT now()
-);
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, user1 BIGINT, user2 BIGINT,
+ active TINYINT(1) DEFAULT 1, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY (user1) REFERENCES users(tg_id) ON DELETE CASCADE,
+ FOREIGN KEY (user2) REFERENCES users(tg_id) ON DELETE CASCADE,
+ INDEX chats_users_idx (user1, user2, active)
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS blocks (
- blocker BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
- blocked BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
- PRIMARY KEY(blocker, blocked)
-);
+ blocker BIGINT, blocked BIGINT, PRIMARY KEY(blocker, blocked),
+ FOREIGN KEY (blocker) REFERENCES users(tg_id) ON DELETE CASCADE,
+ FOREIGN KEY (blocked) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS reports (
- id BIGSERIAL PRIMARY KEY, reporter BIGINT, reported BIGINT, reason TEXT,
- created_at TIMESTAMPTZ DEFAULT now()
-);
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, reporter BIGINT, reported BIGINT, reason TEXT,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS inbox (
- id BIGSERIAL PRIMARY KEY, owner BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
- sender BIGINT REFERENCES users(tg_id) ON DELETE CASCADE,
- body TEXT, status TEXT DEFAULT 'new', created_at TIMESTAMPTZ DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS inbox_owner_idx ON inbox(owner, status);
-CREATE INDEX IF NOT EXISTS chats_users_idx ON chats(user1, user2, active);
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, owner BIGINT, sender BIGINT, body TEXT,
+ status VARCHAR(30) DEFAULT 'new', created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY (owner) REFERENCES users(tg_id) ON DELETE CASCADE,
+ FOREIGN KEY (sender) REFERENCES users(tg_id) ON DELETE CASCADE,
+ INDEX inbox_owner_idx (owner, status)
+) ENGINE=InnoDB;
 """
 
 def kb(rows):
@@ -61,401 +68,91 @@ HOME = kb([[("👤 پروفایل من","profile"),("🔎 پیدا کردن آد
            [("💌 درخواست‌های چت","requests"),("📥 صندوق پیام","inbox")],
            [("🔗 لینک ناشناس من","mylink"),("⚙️ تنظیمات","settings")]])
 
+
+class MariaPool:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def acquire(self):
+        return self.raw.acquire()
+
+    async def _query(self, query, args, kind):
+        returning = "RETURNING id" in query.upper()
+        query = query.replace(" RETURNING id", "")
+        if "ON CONFLICT(sender, receiver) DO UPDATE SET status='pending',created_at=now()" in query:
+            query = query.replace("ON CONFLICT(sender, receiver) DO UPDATE SET status='pending',created_at=now()", "ON DUPLICATE KEY UPDATE status='pending',created_at=CURRENT_TIMESTAMP")
+        elif "ON CONFLICT(tg_id) DO NOTHING" in query:
+            query = query.replace("ON CONFLICT(tg_id) DO NOTHING", "ON DUPLICATE KEY UPDATE tg_id=tg_id")
+        elif "ON CONFLICT DO NOTHING" in query:
+            query = query.replace("ON CONFLICT DO NOTHING", "ON DUPLICATE KEY UPDATE blocker=blocker")
+        ordered = []
+        def param(match):
+            ordered.append(args[int(match.group(1))-1])
+            return "%s"
+        query = re.sub(r"\$(\d+)", param, query)
+        async with self.raw.acquire() as conn:
+            async with conn.cursor(DictCursor) as cur:
+                await cur.execute(query, tuple(ordered))
+                if kind == "one":
+                    return await cur.fetchone()
+                if kind == "all":
+                    return await cur.fetchall()
+                if kind == "value":
+                    row = await cur.fetchone()
+                    return next(iter(row.values())) if row else None
+                if returning:
+                    return {"id": cur.lastrowid}
+                return cur.rowcount
+
+    async def fetchrow(self, query, *args):
+        return await self._query(query, args, "one")
+
+    async def fetch(self, query, *args):
+        return await self._query(query, args, "all")
+
+    async def fetchval(self, query, *args):
+        return await self._query(query, args, "value")
+
+    async def execute(self, query, *args):
+        return await self._query(query, args, "exec")
+
+
 async def db():
     global pool
     if pool is None:
-        pool = await asyncpg.create_pool(
-            DATABASE_URL, min_size=1, max_size=5, command_timeout=30,
-            timeout=15, server_settings={"application_name": "hamraz_bot"}
+        raw = await asyncmy.create_pool(
+            host=MYSQL_HOST, port=MYSQL_PORT, user=MYSQL_USER,
+            password=MYSQL_PASSWORD, db=MYSQL_DATABASE,
+            minsize=1, maxsize=5, autocommit=True,
+            connect_timeout=15, charset="utf8mb4"
         )
-        async with pool.acquire() as c:
-            await c.execute(SCHEMA)
+        pool = MariaPool(raw)
+        async with raw.acquire() as conn:
+            async with conn.cursor() as cur:
+                for statement in [x.strip() for x in SCHEMA.split(";") if x.strip()]:
+                    await cur.execute(statement)
     return pool
-
-async def get_user(tg):
-    p = await db()
-    return await p.fetchrow("SELECT * FROM users WHERE tg_id=$1", tg)
-
-async def ensure_user(tg):
-    p = await db()
-    await p.execute("INSERT INTO users(tg_id,link_token) VALUES($1,$2) ON CONFLICT(tg_id) DO NOTHING",
-                    tg, secrets.token_urlsafe(9))
-    await p.execute("UPDATE users SET online_at=now() WHERE tg_id=$1", tg)
-
-async def send_home(update, text="به همراز خوش اومدی 🌙\nاینجا می‌تونی بدون نمایش آیدی و شماره، با آدم‌ها آشنا بشی."):
-    target = update.effective_message
-    await target.reply_text(text, reply_markup=HOME)
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    tg = update.effective_user.id
-    await ensure_user(tg)
-    if context.args:
-        token = context.args[0]
-        p = await db()
-        owner = await p.fetchrow("SELECT tg_id,alias FROM users WHERE link_token=$1 AND hidden=false", token)
-        if owner and owner["tg_id"] != tg:
-            blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, owner["tg_id"])
-            if blocked:
-                await update.message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.")
-                return
-            await p.execute("UPDATE users SET state='anon_message',state_data=$2 WHERE tg_id=$1", tg, str(owner["tg_id"]))
-            await update.message.reply_text("پیامت رو بنویس؛ هویت تلگرامی تو برای صاحب لینک نمایش داده نمی‌شه.")
-            return
-    u = await get_user(tg)
-    if not u["alias"]:
-        await update.message.reply_text("به همراز خوش اومدی 🌙\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.")
-        p = await db()
-        await p.execute("UPDATE users SET state='set_alias' WHERE tg_id=$1", tg)
-        return
-    await send_home(update)
-
-async def profile_text(tg):
-    u = await get_user(tg)
-    if not u or not u["alias"]:
-        return "هنوز پروفایلت کامل نیست."
-    return (f"👤 <b>{esc(u['alias'])}</b>\n"
-            f"🎂 سن: {u['age'] or 'ثبت نشده'}\n"
-            f"📍 شهر: {esc(u['city'] or 'ثبت نشده')}\n"
-            f"📝 درباره من: {esc(u['bio'] or '—')}\n"
-            f"✨ علایق: {esc(u['interests'] or '—')}\n"
-            f"👥 جنسیت: {esc(u['gender'] or 'نمایش داده نمی‌شود')}")
-def esc(s):
-    from html import escape
-    return escape(str(s or ""))
-
-async def profile(update, context):
-    u = await get_user(update.effective_user.id)
-    if not u or not u["alias"]:
-        await update.effective_message.reply_text("اول با /start پروفایلت رو بساز.")
-        return
-    await update.effective_message.reply_text(await profile_text(update.effective_user.id), parse_mode=ParseMode.HTML,
-        reply_markup=kb([[("✏️ ویرایش پروفایل","editprofile")],[("🏠 منو","home")]]))
-
-async def set_state(tg, state, data=""):
-    p = await db()
-    await p.execute("UPDATE users SET state=$2,state_data=$3 WHERE tg_id=$1", tg, state, data)
-
-async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    tg = update.effective_user.id
-    await ensure_user(tg)
-    u = await get_user(tg)
-    state = u["state"]
-    context.user_data["skip_relay"] = bool(state)
-    value = (update.message.text or "").strip()
-    if not value:
-        return
-    p = await db()
-    if state == "set_alias":
-        if len(value) > 30:
-            await update.message.reply_text("اسم مستعار حداکثر ۳۰ کاراکتر باشه.")
-            return
-        await p.execute("UPDATE users SET alias=$2,state='set_age' WHERE tg_id=$1", tg, value)
-        await update.message.reply_text("چند سالته؟ فقط عدد بفرست؛ می‌تونی ۰ بزنی تا نمایش داده نشه.")
-    elif state == "set_age":
-        if not value.isdigit() or not 0 <= int(value) <= 99:
-            await update.message.reply_text("سن رو به‌صورت عدد بین ۰ تا ۹۹ بفرست.")
-            return
-        await p.execute("UPDATE users SET age=$2,state='set_city' WHERE tg_id=$1", tg, int(value) or None)
-        await update.message.reply_text("اسم شهر یا «رد» رو بفرست.")
-    elif state == "set_city":
-        await p.execute("UPDATE users SET city=$2,state='set_bio' WHERE tg_id=$1", tg, "" if value=="رد" else value[:60])
-        await update.message.reply_text("یه بیوی کوتاه بنویس یا «رد» بفرست.")
-    elif state == "set_bio":
-        await p.execute("UPDATE users SET bio=$2,state='set_interests' WHERE tg_id=$1", tg, "" if value=="رد" else value[:250])
-        await update.message.reply_text("علایقت رو با کاما جدا کن یا «رد» بفرست.")
-    elif state == "set_interests":
-        await p.execute("UPDATE users SET interests=$2,state='' WHERE tg_id=$1", tg, "" if value=="رد" else value[:200])
-        await update.message.reply_text("پروفایلت ساخته شد 🌙", reply_markup=HOME)
-    elif state == "edit_alias":
-        await p.execute("UPDATE users SET alias=$2,state='' WHERE tg_id=$1", tg, value[:30])
-        await update.message.reply_text("اسم مستعارت تغییر کرد.", reply_markup=HOME)
-    elif state == "edit_city":
-        await p.execute("UPDATE users SET city=$2,state='' WHERE tg_id=$1", tg, value[:60])
-        await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
-    elif state == "edit_bio":
-        await p.execute("UPDATE users SET bio=$2,state='' WHERE tg_id=$1", tg, value[:250])
-        await update.message.reply_text("بیوت به‌روزرسانی شد.", reply_markup=HOME)
-    elif state == "edit_interests":
-        await p.execute("UPDATE users SET interests=$2,state='' WHERE tg_id=$1", tg, value[:200])
-        await update.message.reply_text("علایقت به‌روزرسانی شد.", reply_markup=HOME)
-    elif state == "anon_message":
-        owner = int(u["state_data"])
-        blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, owner)
-        if blocked:
-            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
-            await update.message.reply_text("امکان ارسال پیام وجود نداره.", reply_markup=HOME)
-            return
-        rec = await p.fetchrow("INSERT INTO inbox(owner,sender,body) VALUES($1,$2,$3) RETURNING id", owner, tg, value[:3000])
-        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
-        await update.message.reply_text("پیامت ناشناس فرستاده شد. 🌙", reply_markup=HOME)
-        owner_u = await get_user(owner)
-        try:
-            await context.bot.send_message(owner, f"💌 پیام ناشناس جدید برای تو:\n\n{esc(value[:3000])}",
-                parse_mode=ParseMode.HTML, reply_markup=kb([[("↩️ پاسخ دادن",f"replyin:{rec['id']}"),("🚫 بلاک فرستنده",f"blockin:{rec['id']}")]]))
-        except Exception:
-            pass
-    elif state.startswith("reply_inbox:"):
-        inbox_id = int(state.split(":")[1])
-        item = await p.fetchrow("SELECT * FROM inbox WHERE id=$1 AND owner=$2", inbox_id, tg)
-        if not item:
-            await update.message.reply_text("این پیام دیگه در دسترس نیست.", reply_markup=HOME)
-        else:
-            await p.execute("UPDATE inbox SET status='replied' WHERE id=$1", inbox_id)
-            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
-            await context.bot.send_message(item["sender"], f"✉️ پاسخ ناشناس:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
-            await update.message.reply_text("پاسخت به‌صورت ناشناس فرستاده شد.", reply_markup=HOME)
-    elif state.startswith("report:"):
-        reported = int(state.split(":")[1])
-        await p.execute("INSERT INTO reports(reporter,reported,reason) VALUES($1,$2,$3)", tg, reported, value[:500])
-        await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
-        await update.message.reply_text("گزارشت ثبت شد. ممنون که کمک می‌کنی همراز امن بمونه.", reply_markup=HOME)
-    elif state:
-        await update.message.reply_text("از دستور خواسته‌شده پیروی کن یا /start رو بزن.", reply_markup=HOME)
-
-async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    tg = update.effective_user.id
-    await ensure_user(tg)
-    u = await get_user(tg)
-    context.user_data["skip_relay"] = bool(u and u["state"])
-    if u and u["state"] == "edit_photo":
-        p = await db()
-        await p.execute("UPDATE users SET photo_id=$2,state='',state_data='' WHERE tg_id=$1", tg, update.message.photo[-1].file_id)
-        await update.message.reply_text("عکس پروفایلت ذخیره شد.", reply_markup=HOME)
-    elif u and u["state"]:
-        await update.message.reply_text("برای ادامهٔ ثبت پروفایل، لطفاً پاسخ متنی مرحلهٔ فعلی رو بفرست.")
-
-async def discover(update, context):
-    tg = update.effective_user.id
-    p = await db()
-    rows = await p.fetch("""SELECT u.* FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
-      AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=u.tg_id) OR (b.blocker=u.tg_id AND b.blocked=$1))
-      AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.active=true AND (c.user1=$1 AND c.user2=u.tg_id OR c.user2=$1 AND c.user1=u.tg_id))
-      ORDER BY u.online_at DESC LIMIT 10""", tg)
-    if not rows:
-        await update.effective_message.reply_text("فعلاً کسی برای آشنایی پیدا نشد. بعداً دوباره سر بزن.", reply_markup=HOME)
-        return
-    for u in rows:
-        text = f"👤 <b>{esc(u['alias'])}</b>\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}"
-        markup = kb([[("💬 درخواست چت",f"request:{u['tg_id']}"),("🚩 گزارش",f"report:{u['tg_id']}")]])
-        if u["photo_id"]:
-            await context.bot.send_photo(tg, u["photo_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
-        else:
-            await context.bot.send_message(tg, text, parse_mode=ParseMode.HTML, reply_markup=markup)
-
-async def requests_menu(update, context):
-    tg = update.effective_user.id
-    p = await db()
-    rows = await p.fetch("""SELECT r.id,u.alias,u.age,u.city FROM requests r JOIN users u ON u.tg_id=r.sender
-      WHERE r.receiver=$1 AND r.status='pending' ORDER BY r.created_at DESC LIMIT 20""", tg)
-    if not rows:
-        await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=HOME); return
-    for r in rows:
-        await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
-          parse_mode=ParseMode.HTML, reply_markup=kb([[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
-
-async def inbox_menu(update, context):
-    tg=update.effective_user.id; p=await db()
-    rows=await p.fetch("SELECT id,body,status,created_at FROM inbox WHERE owner=$1 ORDER BY id DESC LIMIT 15",tg)
-    if not rows:
-        await update.effective_message.reply_text("صندوقت خالیه.",reply_markup=HOME); return
-    for r in rows:
-        await update.effective_message.reply_text(f"💌 {esc(r['body'][:700])}\nوضعیت: {r['status']}",parse_mode=ParseMode.HTML,
-            reply_markup=kb([[("پاسخ","replyin:"+str(r['id']))]]))
-
-async def mylink(update, context):
-    tg=update.effective_user.id; u=await get_user(tg)
-    if not u["alias"]:
-        await update.effective_message.reply_text("اول پروفایلت رو کامل کن."); return
-    link=f"https://t.me/{BOT_USERNAME}?start={u['link_token']}"
-    await update.effective_message.reply_text("🔗 لینک ناشناس تو:\n"+link+"\n\nهرکس بازش کنه می‌تونه بدون نمایش هویتش برات پیام بذاره.")
-
-async def settings(update, context):
-    await update.effective_message.reply_text("⚙️ تنظیمات حریم خصوصی",reply_markup=kb([
-      [("🙈 مخفی/نمایان کردن پروفایل","togglehidden")],
-      [("🚫 کاربران بلاک‌شده","blocked"),("🗑 حذف حساب","deleteconfirm")],
-      [("🏠 منو","home")]]))
-
-async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q=update.callback_query; await q.answer()
-    tg=q.from_user.id; data=q.data; p=await db()
-    if data=="home":
-        await q.message.reply_text("منوی اصلی همراز 🌙",reply_markup=HOME)
-    elif data=="profile":
-        await q.message.reply_text(await profile_text(tg),parse_mode=ParseMode.HTML,reply_markup=kb([[("✏️ ویرایش","editprofile")], [("🏠 منو","home")]]))
-    elif data=="editprofile":
-        await q.message.reply_text("کدوم بخش رو تغییر بدیم؟",reply_markup=kb([[("اسم","edit:alias"),("شهر","edit:city")],[("بیو","edit:bio"),("علایق","edit:interests")],[("عکس پروفایل","edit:photo")]]))
-    elif data.startswith("edit:"):
-        field=data.split(":")[1]
-        if field=="photo":
-            await set_state(tg,"edit_photo"); await q.message.reply_text("عکس جدیدت رو بفرست.")
-        else:
-            await set_state(tg,"edit_"+field); await q.message.reply_text("مقدار جدید رو بفرست.")
-    elif data=="discover":
-        await discover(update,context)
-    elif data=="requests":
-        await requests_menu(update,context)
-    elif data=="inbox":
-        await inbox_menu(update,context)
-    elif data=="mylink":
-        await mylink(update,context)
-    elif data=="settings":
-        await settings(update,context)
-    elif data=="togglehidden":
-        await p.execute("UPDATE users SET hidden=NOT hidden WHERE tg_id=$1",tg)
-        u=await get_user(tg); await q.message.reply_text("پروفایلت "+("مخفی شد." if u["hidden"] else "دوباره نمایان شد."),reply_markup=HOME)
-    elif data=="deleteconfirm":
-        await q.message.reply_text("حذف کامل پروفایل، پیام‌ها و ارتباط‌ها برگشت‌پذیر نیست.",reply_markup=kb([[("بله، حذف کن","deleteyes"),("انصراف","settings")]]))
-    elif data=="deleteyes":
-        await p.execute("DELETE FROM users WHERE tg_id=$1",tg)
-        await q.message.reply_text("حسابت حذف شد. برای شروع دوباره /start رو بزن.")
-    elif data=="blocked":
-        rows=await p.fetch("SELECT u.tg_id,u.alias FROM blocks b JOIN users u ON u.tg_id=b.blocked WHERE b.blocker=$1",tg)
-        if not rows: await q.message.reply_text("لیست بلاک خالیه.")
-        for x in rows: await q.message.reply_text(esc(x["alias"] or "کاربر"),parse_mode=ParseMode.HTML,reply_markup=kb([[("رفع بلاک","unblock:"+str(x["tg_id"]))]]))
-    elif data.startswith("unblock:"):
-        await p.execute("DELETE FROM blocks WHERE blocker=$1 AND blocked=$2",tg,int(data.split(":")[1]))
-        await q.message.reply_text("رفع بلاک انجام شد.")
-    elif data.startswith("request:"):
-        try:
-            other=int(data.split(":")[1])
-        except (ValueError, IndexError):
-            await q.message.reply_text("این درخواست معتبر نیست."); return
-        if other == tg:
-            await q.message.reply_text("نمی‌تونی برای خودت درخواست بفرستی."); return
-        target=await p.fetchrow("SELECT tg_id FROM users WHERE tg_id=$1 AND alias IS NOT NULL AND hidden=false",other)
-        if not target:
-            await q.message.reply_text("این پروفایل دیگه در دسترس نیست."); return
-        blocked=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
-        if blocked:
-            await q.message.reply_text("امکان ارسال درخواست به این کاربر وجود نداره."); return
-        active=await p.fetchval("SELECT EXISTS(SELECT 1 FROM chats WHERE active=true AND ((user1=$1 AND user2=$2) OR (user1=$2 AND user2=$1)))",tg,other)
-        if active:
-            await q.message.reply_text("شما در حال حاضر با هم چت فعالی دارید."); return
-        exists=await p.fetchval("SELECT EXISTS(SELECT 1 FROM requests WHERE sender=$1 AND receiver=$2 AND status='pending')",tg,other)
-        if exists:
-            await q.message.reply_text("درخواستت قبلاً فرستاده شده."); return
-        await p.execute("INSERT INTO requests(sender,receiver) VALUES($1,$2) ON CONFLICT(sender,receiver) DO UPDATE SET status='pending',created_at=now()",tg,other)
-        await q.message.reply_text("درخواست چت فرستاده شد 🌙")
-        try:
-            await context.bot.send_message(other,"💬 یک درخواست چت ناشناس داری.",reply_markup=kb([[("مشاهده درخواست‌ها","requests")]]))
-        except Exception:
-            log.warning("Could not notify request recipient %s", other)
-    elif data.startswith("accept:"):
-        try:
-            rid=int(data.split(":")[1])
-        except (ValueError, IndexError):
-            await q.message.reply_text("این درخواست معتبر نیست."); return
         sender_id=None
         async with p.acquire() as conn:
-            async with conn.transaction():
-                r=await conn.fetchrow("SELECT * FROM requests WHERE id=$1 AND receiver=$2 AND status='pending' FOR UPDATE",rid,tg)
-                if r:
-                    active=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM chats WHERE active=true AND (user1 IN ($1,$2) OR user2 IN ($1,$2)))",tg,r["sender"])
-                    blocked=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,r["sender"])
-                    if active or blocked:
-                        await conn.execute("UPDATE requests SET status='declined' WHERE id=$1",rid)
-                        r=None
-                    else:
-                        await conn.execute("UPDATE requests SET status='accepted' WHERE id=$1",rid)
-                        await conn.execute("INSERT INTO chats(user1,user2) VALUES($1,$2)",r["sender"],tg)
-                        sender_id=r["sender"]
-        if not r:
-            await q.message.reply_text("درخواست معتبر نیست یا یکی از شما در چت دیگری است."); return
-        a=await get_user(sender_id); b=await get_user(tg)
-        await q.message.reply_text("چت شروع شد. پیام‌هات از طریق همراز ردوبدل می‌شن.")
-        for uid,other_alias in [(tg,a["alias"]),(sender_id,b["alias"])]:
+            await conn.begin()
             try:
-                await context.bot.send_message(uid,f"🌙 درخواست پذیرفته شد. الان با «{esc(other_alias)}» در ارتباطی. پیام بفرست؛ برای پایان /end رو بزن.",parse_mode=ParseMode.HTML)
+                async with conn.cursor(DictCursor) as cur:
+                    await cur.execute("SELECT * FROM requests WHERE id=%s AND receiver=%s AND status='pending' FOR UPDATE", (rid,tg))
+                    r=await cur.fetchone()
+                    if r:
+                        await cur.execute("SELECT EXISTS(SELECT 1 FROM chats WHERE active=1 AND (user1 IN (%s,%s) OR user2 IN (%s,%s))) AS v", (tg,r["sender"],tg,r["sender"]))
+                        active=bool((await cur.fetchone())["v"])
+                        await cur.execute("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=%s AND blocked=%s) OR (blocker=%s AND blocked=%s)) AS v", (tg,r["sender"],r["sender"],tg))
+                        blocked=bool((await cur.fetchone())["v"])
+                        if active or blocked:
+                            await cur.execute("UPDATE requests SET status='declined' WHERE id=%s", (rid,))
+                            r=None
+                        else:
+                            await cur.execute("UPDATE requests SET status='accepted' WHERE id=%s", (rid,))
+                            await cur.execute("INSERT INTO chats(user1,user2) VALUES(%s,%s)", (r["sender"],tg))
+                            sender_id=r["sender"]
+                await conn.commit()
             except Exception:
-                log.warning("Could not notify chat participant %s", uid)
-    elif data.startswith("decline:"):
-        rid=int(data.split(":")[1]); await p.execute("UPDATE requests SET status='declined' WHERE id=$1 AND receiver=$2",rid,tg)
-        await q.message.reply_text("درخواست رد شد.")
-    elif data.startswith("replyin:"):
-        iid=int(data.split(":")[1]); item=await p.fetchrow("SELECT * FROM inbox WHERE id=$1 AND owner=$2",iid,tg)
-        if item: await set_state(tg,"reply_inbox:"+str(iid)); await q.message.reply_text("پاسخت رو بنویس؛ برای فرستنده ناشناس می‌مونی.")
-    elif data.startswith("blockin:"):
-        iid=int(data.split(":")[1]); item=await p.fetchrow("SELECT * FROM inbox WHERE id=$1 AND owner=$2",iid,tg)
-        if item:
-            await p.execute("INSERT INTO blocks(blocker,blocked) VALUES($1,$2) ON CONFLICT DO NOTHING",tg,item["sender"])
-            await q.message.reply_text("فرستنده بلاک شد.")
-    elif data.startswith("report:"):
-        await set_state(tg,data); await q.message.reply_text("دلیل گزارش رو کوتاه بنویس.")
-    elif data.startswith("block:"):
-        other=int(data.split(":")[1]); await p.execute("INSERT INTO blocks(blocker,blocked) VALUES($1,$2) ON CONFLICT DO NOTHING",tg,other)
-        await q.message.reply_text("کاربر بلاک شد.")
-    else:
-        await q.message.reply_text("این گزینه فعلاً در دسترس نیست.")
+                await conn.rollback()
+                raise
 
-async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.pop("skip_relay", False):
-        return
-    message=update.effective_message
-    if not message or not update.effective_user:
-        return
-    tg=update.effective_user.id; u=await get_user(tg)
-    if not u or not u["alias"] or u["state"]:
-        return
-    p=await db()
-    chat=await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
-    if not chat:
-        await message.reply_text("هنوز وارد چتی نشدی. از منوی همراز «پیدا کردن آدم‌ها» رو انتخاب کن.", reply_markup=HOME)
-        return
-    other=chat["user2"] if chat["user1"]==tg else chat["user1"]
-    blocked=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
-    if blocked:
-        await p.execute("UPDATE chats SET active=false WHERE id=$1",chat["id"])
-        await message.reply_text("این گفتگو در دسترس نیست.")
-        return
-    try:
-        if message.text:
-            await context.bot.send_message(other,f"💬 <b>{esc(u['alias'])}:</b> {esc(message.text[:3000])}",parse_mode=ParseMode.HTML)
-        elif message.photo:
-            await context.bot.send_photo(other,message.photo[-1].file_id,caption=f"از طرف {esc(u['alias'])}")
-        elif message.voice:
-            await context.bot.send_voice(other,message.voice.file_id)
-        elif message.video:
-            await context.bot.send_video(other,message.video.file_id)
-        else:
-            await message.reply_text("این نوع پیام فعلاً پشتیبانی نمی‌شه.")
-    except Exception:
-        log.exception("Relay failed from user %s to %s",tg,other)
-        await message.reply_text("ارسال پیام انجام نشد؛ ممکنه طرف مقابل ربات رو متوقف کرده باشه.")
-
-async def end_chat(update, context):
-    tg=update.effective_user.id; p=await db()
-    chat=await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
-    if not chat: await update.message.reply_text("چت فعالی نداری.",reply_markup=HOME); return
-    other=chat["user2"] if chat["user1"]==tg else chat["user1"]
-    await p.execute("UPDATE chats SET active=false WHERE id=$1",chat["id"])
-    await update.message.reply_text("گفتگو پایان یافت.",reply_markup=HOME)
-    try: await context.bot.send_message(other,"گفتگو توسط طرف مقابل پایان یافت.",reply_markup=HOME)
-    except Exception: pass
-
-async def admin_reports(update, context):
-    tg=update.effective_user.id
-    if tg not in ADMIN_IDS: return
-    p=await db()
-    rows=await p.fetch("SELECT * FROM reports ORDER BY id DESC LIMIT 30")
-    if not rows: await update.message.reply_text("گزارشی وجود نداره."); return
-    for r in rows:
-        await update.message.reply_text(f"گزارش #{r['id']} | گزارش‌دهنده: {r['reporter']} | کاربر: {r['reported']}\n{esc(r['reason'])}")
-
-async def post_init(app):
-    await db()
-    log.info("Hamraz bot started")
-
-def main():
-    app=Application.builder().token(BOT_TOKEN).post_init(post_init).build()
-    app.add_handler(CommandHandler("start",start))
-    app.add_handler(CommandHandler("profile",profile))
-    app.add_handler(CommandHandler("end",end_chat))
-    app.add_handler(CommandHandler("reports",admin_reports))
-    app.add_handler(CallbackQueryHandler(callback))
-    app.add_handler(MessageHandler(filters.PHOTO & ~filters.COMMAND,on_photo))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,on_text))
-    app.add_handler(MessageHandler(~filters.COMMAND,relay),group=1)
-    app.run_polling(drop_pending_updates=True)
-
-if __name__=="__main__":
-    main()
