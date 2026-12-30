@@ -520,7 +520,7 @@ async def discover(update, context):
         return
     for u in rows:
         text = f"👤 <b>{esc(u['alias'])}</b> | @{esc(u['public_id'] or '—')}\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
-        markup = kb([[("@"+u['public_id'],f"view:{u['tg_id']}"),("✉️ دایرکت",f"dm:{u['tg_id']}")],[("❤️ لایک",f"like:{u['tg_id']}"),("💬 درخواست چت",f"request:{u['tg_id']}")],[("🚩 گزارش",f"report:{u['tg_id']}")]])
+        markup = kb([[("@"+u['public_id'],f"view:{u['tg_id']}"),("✉️ دایرکت",f"dm:{u['tg_id']}")],[("❤️ لایک",f"like:{u['tg_id']}"),("💬 درخواست چت",f"request:{u['tg_id']}")],[("🚩 گزارش",f"report:{u['tg_id']}"),("🚫 بلاک",f"block:{u['tg_id']}")]])
         if u["photo_id"]:
             await context.bot.send_photo(tg, u["photo_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
         else:
@@ -642,7 +642,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             likes = await p.fetchval("SELECT COUNT(*) FROM likes WHERE liked=$1", target)
             await q.message.reply_text(await profile_text(target) + f"\n❤️ لایک‌ها: {likes}", parse_mode=ParseMode.HTML,
-                reply_markup=kb([[("✉️ ارسال دایرکت",f"dm:{target}"),("❤️ لایک",f"like:{target}")],[("💬 درخواست چت",f"request:{target}")]]))
+                reply_markup=kb([[("✉️ ارسال دایرکت",f"dm:{target}"),("❤️ لایک",f"like:{target}")],[("💬 درخواست چت",f"request:{target}"),("🚫 بلاک","block:{target}")]]))
     elif data.startswith("dm:"):
         target = int(data.split(":")[1])
         if target == tg:
@@ -860,6 +860,11 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("UPDATE chats SET active=false WHERE id=$1",chat["id"])
         await message.reply_text("این گفتگو در دسترس نیست.")
         return
+    now_ts=datetime.now(timezone.utc).timestamp()
+    last_ts=context.user_data.get("last_relay_at",0)
+    if now_ts-last_ts < 0.8:
+        return
+    context.user_data["last_relay_at"]=now_ts
     try:
         content_type="text" if message.text else ("photo" if message.photo else ("voice" if message.voice else ("video" if message.video else ("sticker" if message.sticker else ("document" if message.document else ("audio" if message.audio else ("animation" if message.animation else ("video_note" if message.video_note else "other"))))))))
         body=(message.text or message.caption or "")[:1000]
