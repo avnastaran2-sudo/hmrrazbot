@@ -20,7 +20,7 @@ MYSQL_DATABASE = os.environ["MYSQL_DATABASE"]
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 BOT_USERNAME = os.getenv("BOT_USERNAME", "hmrrazbot")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger("hamraz")
+log = logging.getLogger("RAMURE")
 pool = None
 
 SCHEMA = """
@@ -156,7 +156,7 @@ async def ensure_user(tg):
                     tg, secrets.token_urlsafe(9))
     await p.execute("UPDATE users SET online_at=now() WHERE tg_id=$1", tg)
 
-async def send_home(update, text="به همراز خوش اومدی 🌙\nاینجا می‌تونی بدون نمایش آیدی و شماره، با آدم‌ها آشنا بشی."):
+async def send_home(update, text="به RAMURE خوش اومدی 🌙\nاینجا می‌تونی بدون نمایش آیدی و شماره، با آدم‌ها آشنا بشی."):
     target = update.effective_message
     await target.reply_text(text, reply_markup=HOME)
 
@@ -177,7 +177,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     u = await get_user(tg)
     if not u["alias"]:
-        await update.message.reply_text("به همراز خوش اومدی 🌙\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.")
+        await update.message.reply_text("به RAMURE خوش اومدی 🌙\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.")
         p = await db()
         await p.execute("UPDATE users SET state='set_alias' WHERE tg_id=$1", tg)
         return
@@ -282,7 +282,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reported = int(state.split(":")[1])
         await p.execute("INSERT INTO reports(reporter,reported,reason) VALUES($1,$2,$3)", tg, reported, value[:500])
         await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
-        await update.message.reply_text("گزارشت ثبت شد. ممنون که کمک می‌کنی همراز امن بمونه.", reply_markup=HOME)
+        await update.message.reply_text("گزارشت ثبت شد. ممنون که کمک می‌کنی RAMURE امن بمونه.", reply_markup=HOME)
     elif state:
         await update.message.reply_text("از دستور خواسته‌شده پیروی کن یا /start رو بزن.", reply_markup=HOME)
 
@@ -351,7 +351,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q=update.callback_query; await q.answer()
     tg=q.from_user.id; data=q.data; p=await db()
     if data=="home":
-        await q.message.reply_text("منوی اصلی همراز 🌙",reply_markup=HOME)
+        await q.message.reply_text("منوی اصلی RAMURE 🌙",reply_markup=HOME)
     elif data=="profile":
         await q.message.reply_text(await profile_text(tg),parse_mode=ParseMode.HTML,reply_markup=kb([[("✏️ ویرایش","editprofile")], [("🏠 منو","home")]]))
     elif data=="editprofile":
@@ -444,7 +444,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not r:
             await q.message.reply_text("درخواست معتبر نیست یا یکی از شما در چت دیگری است."); return
         a=await get_user(sender_id); b=await get_user(tg)
-        await q.message.reply_text("چت شروع شد. پیام‌هات از طریق همراز ردوبدل می‌شن.")
+        await q.message.reply_text("چت شروع شد. پیام‌هات از طریق RAMURE ردوبدل می‌شن.")
         for uid,other_alias in [(tg,a["alias"]),(sender_id,b["alias"])]:
             try:
                 await context.bot.send_message(uid,f"🌙 درخواست پذیرفته شد. الان با «{esc(other_alias)}» در ارتباطی. پیام بفرست؛ برای پایان /end رو بزن.",parse_mode=ParseMode.HTML)
@@ -481,7 +481,7 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p=await db()
     chat=await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
     if not chat:
-        await message.reply_text("هنوز وارد چتی نشدی. از منوی همراز «پیدا کردن آدم‌ها» رو انتخاب کن.", reply_markup=HOME)
+        await message.reply_text("هنوز وارد چتی نشدی. از منوی RAMURE «پیدا کردن آدم‌ها» رو انتخاب کن.", reply_markup=HOME)
         return
     other=chat["user2"] if chat["user1"]==tg else chat["user1"]
     blocked=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
@@ -525,7 +525,7 @@ async def admin_reports(update, context):
 
 async def post_init(app):
     await db()
-    log.info("Hamraz bot started")
+    log.info("RAMURE bot started")
 
 def main():
     app=Application.builder().token(BOT_TOKEN).post_init(post_init).build()
