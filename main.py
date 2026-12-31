@@ -927,7 +927,7 @@ async def start_after_sponsor(update: Update, context: ContextTypes.DEFAULT_TYPE
             return
     u = await get_user(tg)
     if not u["alias"]:
-        await update.effective_message.reply_text("🌙 به RAMURE خوش اومدی.\\n\\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\\n\\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\\n\\nبرای شروع، یه اسم مستعار انتخاب کن. 🖤")
+        await update.effective_message.reply_text("🌙 به RAMURE خوش اومدی.\n\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\n\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\n\nبرای شروع، یه اسم مستعار انتخاب کن. 🖤")
         p = await db()
         await p.execute("UPDATE users SET state='set_alias' WHERE tg_id=$1", tg)
         return
@@ -1286,11 +1286,6 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "profile_lookup":
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
         await update.message.reply_text("جست‌وجوی پروفایل با آیدی غیرفعاله؛ از بخش «پیدا کردن آدم‌ها» استفاده کن.", reply_markup=HOME)
-    elif state == "direct_message":
-        target = int(u["state_data"])
-        blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, target)
-        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
-        if blocked:
             await update.message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.", reply_markup=HOME)
         else:
             charged, vip_free = await charge_one_diamond(tg, "dm:"+secrets.token_urlsafe(18), "هزینه ارسال دایرکت در RAMUREgram")
@@ -1301,7 +1296,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             sender = await get_user(tg)
             await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد."+(" به‌دلیل دسترسی ویژه یا VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."), reply_markup=HOME)
             try:
-                await context.bot.send_message(target, f"✉️ دایرکت جدید از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
+                await context.bot.send_message(target, f"✉️ دایرکت جدید:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
                     reply_markup=kb([[("↩️ پاسخ", "replyin:"+str(direct_item["id"]))]]))
             except Exception:
                 log.warning("Could not deliver direct message to %s", target)
@@ -1376,7 +1371,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
             if item.get("kind") == "direct":
                 responder = await get_user(tg)
-                await context.bot.send_message(item["sender"], f"✉️ پاسخ از @{esc(responder.get('public_id') or '—')}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
+                await context.bot.send_message(item["sender"], f"✉️ پاسخ دایرکت:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
                 await update.message.reply_text("پاسخت در دایرکت ارسال شد.", reply_markup=HOME)
             else:
                 await context.bot.send_message(item["sender"], f"💌 پاسخ ناشناس:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
@@ -1528,7 +1523,7 @@ async def requests_menu(update, context):
         await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=kb([[("🏠 منوی اصلی","home")]])); return
     for r in rows:
         await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
-          parse_mode=ParseMode.HTML, reply_markup=kb([[("@"+r['public_id'], "view:"+r['public_id'])],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
+          parse_mode=ParseMode.HTML, reply_markup=kb([[("👤 دیدن پروفایل", "view:"+r['public_id'])],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
     await update.effective_message.reply_text("پایان فهرست درخواست‌ها.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 
 async def inbox_menu(update, context):
@@ -1547,7 +1542,7 @@ async def direct_inbox_menu(update, context):
     if not rows:
         await update.effective_message.reply_text("دایرکتت خالیه؛ پیام‌های مستقیم اینجا ذخیره می‌شن.",reply_markup=kb([[("↩️ بازگشت به RAMUREgram","ramuregram")],[("🏠 منوی اصلی","home")]])); return
     for r in rows:
-        await update.effective_message.reply_text(f"✉️ از @{esc(r['public_id'] or '—')}\n{esc(r['body'][:700])}\nوضعیت: {esc(r['status'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ","replyin:"+str(r['id']))]]))
+        await update.effective_message.reply_text(f"✉️ پیام مستقیم:\n{esc(r['body'][:700])}\nوضعیت: {esc(r['status'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ","replyin:"+str(r['id']))]]))
     await update.effective_message.reply_text("پایان دایرکت‌ها.",reply_markup=kb([[("↩️ بازگشت به RAMUREgram","ramuregram")],[("🏠 منوی اصلی","home")]]))
 
 async def mylink(update, context):
@@ -1622,7 +1617,7 @@ async def friends_menu(update, context):
     if not rows:
         await update.effective_message.reply_text("هنوز دوستی ثبت‌شده‌ای نداری؛ لایک دوطرفه اینجا ذخیره می‌شه.",reply_markup=kb([[("🏠 منوی اصلی","home")]])); return
     for x in rows:
-        await update.effective_message.reply_text(f"💚 {esc(x['alias'])} | @{esc(x['public_id'])}\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML, reply_markup=kb([[("👤 دیدن پروفایل", f"view:{x['public_id']}")]]))
+        await update.effective_message.reply_text(f"💚 {esc(x['alias'])}\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML, reply_markup=kb([[("👤 دیدن پروفایل", "view:"+x['public_id'])]]))
     await update.effective_message.reply_text("پایان فهرست دوستان.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 
 async def friend_requests_menu(update, context):
