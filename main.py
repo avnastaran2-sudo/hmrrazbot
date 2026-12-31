@@ -1156,10 +1156,16 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if amount > 9223372036854775807 - current_balance:
             await update.message.reply_text("این مقدار از ظرفیت موجودی دیتابیس بیشتره. مقدار کمتری وارد کن.")
             return
-        await add_diamonds(target_id, amount, "owner_transfer", "owner:"+str(tg)+":"+secrets.token_hex(8), "انتقال مستقیم توسط مالک")
+        transfer_ref = "owner:"+str(tg)+":"+secrets.token_hex(8)
+        await add_diamonds(target_id, amount, "owner_transfer", transfer_ref, "انتقال مستقیم توسط مالک")
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
         target = await get_user(target_id)
         balance = await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", target_id)
+        await owner_archive("diamond_transfer", target_id, target.get("public_id"), None,
+            "انتقال الماس توسط مالک · مالک عددی: "+str(tg)+" · گیرنده عددی: "+str(target_id)+
+            " · شناسه RAMURE گیرنده: @"+str(target.get("public_id") or "—")+
+            " · تعداد: "+str(amount)+" · موجودی پس از انتقال: "+str(balance),
+            source_key="owner-transfer:"+transfer_ref)
         await update.message.reply_text(str(amount)+" الماس برای کاربر ثبت شد.\nآیدی عددی: "+str(target_id)+"\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\nموجودی فعلی: "+str(balance), reply_markup=HOME)
         try:
             await context.bot.send_message(target_id, "💎 "+str(amount)+" الماس از طرف مالک به حسابت اضافه شد.")
@@ -1352,7 +1358,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if ticket:
             ticket_message = await p.fetchrow("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'admin',$3) RETURNING id",tid,tg,value[:3000])
             ticket_user = await get_user(ticket["user_id"])
-            await owner_archive("ticket_reply", ticket["user_id"], (ticket_user or {}).get("public_id"), tid, "پاسخ مدیر: "+value[:3000], source_key="ticket-message:"+str(ticket_message["id"]))
+            await owner_archive("ticket_reply", ticket["user_id"], (ticket_user or {}).get("public_id"), tid, "پاسخ مدیر: "+value[:3000], source_key="legacy-ticket-message:"+str(ticket_message["id"]))
             await p.execute("UPDATE support_tickets SET status='answered' WHERE id=$1",tid)
             await context.bot.send_message(ticket["user_id"],f"🎫 پاسخ پشتیبانی تیکت #{tid}:\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ ادامه تیکت","supportuser:"+str(tid))]]))
             await update.message.reply_text("پاسخ برای کاربر ارسال شد؛ هویت مدیر نمایش داده نشد.",reply_markup=HOME)
@@ -1362,7 +1368,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if ticket:
             ticket_message = await p.fetchrow("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3) RETURNING id",tid,tg,value[:3000])
             me = await get_user(tg)
-            await owner_archive("ticket_message", tg, (me or {}).get("public_id"), tid, "ادامه تیکت: "+value[:3000], source_key="ticket-message:"+str(ticket_message["id"]))
+            await owner_archive("ticket_message", tg, (me or {}).get("public_id"), tid, "ادامه تیکت: "+value[:3000], source_key="legacy-ticket-message:"+str(ticket_message["id"]))
             await p.execute("UPDATE support_tickets SET status='open' WHERE id=$1",tid)
             me=await get_user(tg)
             for aid in ADMIN_IDS:
@@ -1646,7 +1652,7 @@ async def owner_panel(update, context):
     topups=int(await p.fetchval("SELECT COUNT(*) FROM diamond_topups WHERE status='pending'") or 0)
     vip=int(await p.fetchval("SELECT COUNT(*) FROM vip_orders WHERE status='pending'") or 0)
     tickets=int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('ticket_message','ticket_reply')") or 0)
-    receipts=int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review')") or 0)
+    receipts=int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review','diamond_transfer')") or 0)
     await update.effective_message.reply_text(
         "👑 پنل اختصاصی مالک RAMURE\n\n👤 کاربران: "+str(users)+
         "\n💳 شارژهای در انتظار: "+str(topups)+"\n👑 سفارش‌های VIP در انتظار: "+str(vip)+
@@ -1767,7 +1773,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
         offset = max(0, int(data.split(":",1)[1])) if ":" in data and data.split(":",1)[1].isdigit() else 0
         total = int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review')") or 0)
-        rows = await p.fetch("SELECT * FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review') ORDER BY id DESC LIMIT 5 OFFSET $1", offset)
+        rows = await p.fetch("SELECT * FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review','diamond_transfer') ORDER BY id DESC LIMIT 5 OFFSET $1", offset)
         if not rows:
             await q.message.reply_text("در این صفحه رسید یا پرداختی ثبت نشده.", reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
         for row_index, row in enumerate(rows):
