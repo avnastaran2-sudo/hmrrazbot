@@ -893,7 +893,7 @@ async def ensure_user(tg):
 
 async def send_home(update, text="🌙 <b>به RAMURE خوش اومدی</b>\n\n🖤 اینجا فضایی برای آشنایی، گفت‌وگو و سرگرمیه؛ جایی که می‌تونی آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی.\n\n🛡 <b>حریم خصوصی</b>\nبرای ارتباط لازم نیست آیدی یا اطلاعات شخصی تلگرامت رو در اختیار دیگران بذاری.\n\n✨ <b>شروع کن</b>\nیک اسم مستعار انتخاب کن و پروفایلت رو بساز. آماده‌ای؟"):
     target = update.effective_message
-    await target.reply_text(text, reply_markup=HOME)
+    await target.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=HOME)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await sponsor_member(context.bot, update.effective_user.id):
@@ -932,7 +932,7 @@ async def start_after_sponsor(update: Update, context: ContextTypes.DEFAULT_TYPE
             return
     u = await get_user(tg)
     if not u["alias"]:
-        await update.effective_message.reply_text("🌙 به RAMURE خوش اومدی.\n\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\n\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\n\nبرای شروع، یه اسم مستعار انتخاب کن. 🖤")
+        await update.effective_message.reply_text("🌙 <b>به RAMURE خوش اومدی</b>\n\n🖤 اینجا فضایی برای آشنایی، گفت‌وگو و سرگرمیه؛ جایی برای شناخت آدم‌ها فراتر از اسم و ظاهر.\n\n🛡 <b>حریم خصوصی</b>\nبرای ارتباط لازم نیست آیدی یا اطلاعات شخصی تلگرامت رو در اختیار دیگران بذاری.\n\n✨ <b>شروع پروفایل</b>\nبرای شروع، یک اسم مستعار انتخاب کن.", parse_mode=ParseMode.HTML)
         p = await db()
         await p.execute("UPDATE users SET state='set_alias' WHERE tg_id=$1", tg)
         return
