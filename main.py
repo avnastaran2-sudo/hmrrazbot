@@ -1772,7 +1772,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
         offset = max(0, int(data.split(":",1)[1])) if ":" in data and data.split(":",1)[1].isdigit() else 0
-        total = int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review')") or 0)
+        total = int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review','diamond_transfer')") or 0)
         rows = await p.fetch("SELECT * FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review','diamond_transfer') ORDER BY id DESC LIMIT 5 OFFSET $1", offset)
         if not rows:
             await q.message.reply_text("در این صفحه رسید یا پرداختی ثبت نشده.", reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
