@@ -582,10 +582,10 @@ async def discover(update, context):
     rows = await p.fetch("""SELECT u.*, (SELECT COUNT(*) FROM likes l WHERE l.liked=u.tg_id) AS likes_count FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
       AND u.online_at >= NOW() - INTERVAL 5 MINUTE
       AND (u.profile_scope='public' OR (u.profile_scope='friends' AND EXISTS(SELECT 1 FROM friends f WHERE (f.user1=$1 AND f.user2=u.tg_id) OR (f.user2=$1 AND f.user1=u.tg_id))))
-      AND ($2 <> 'boy' OR u.gender='👨')
-      AND ($2 <> 'girl' OR u.gender='👩')
+      AND ($2 <> 'boy' OR LOWER(TRIM(u.gender)) IN ('👨','مرد','پسر','male'))
+      AND ($2 <> 'girl' OR LOWER(TRIM(u.gender)) IN ('👩','زن','دختر','female'))
       AND ($2 <> 'city' OR u.city=(SELECT city FROM users WHERE tg_id=$1))
-      AND ($2 <> 'nearby' OR (u.latitude IS NOT NULL AND (6371 * ACOS(LEAST(1,COS(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * COS(RADIANS(u.latitude)) * COS(RADIANS(u.longitude) - RADIANS((SELECT longitude FROM users WHERE tg_id=$1))) + SIN(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * SIN(RADIANS(u.latitude)))) <= 50))
+      AND ($2 <> 'nearby' OR (u.latitude IS NOT NULL AND u.longitude IS NOT NULL AND (6371 * ACOS(GREATEST(-1,LEAST(1,COS(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * COS(RADIANS(u.latitude)) * COS(RADIANS(u.longitude) - RADIANS((SELECT longitude FROM users WHERE tg_id=$1))) + SIN(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * SIN(RADIANS(u.latitude))))) <= 50))
       AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=u.tg_id) OR (b.blocker=u.tg_id AND b.blocked=$1))
       AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.active=true AND (c.user1=$1 AND c.user2=u.tg_id OR c.user2=$1 AND c.user1=u.tg_id))
       ORDER BY u.online_at DESC LIMIT 10""", tg, mode)
@@ -594,7 +594,7 @@ async def discover(update, context):
         return
     for u in rows:
         text = f"👤 <b>{esc(u['alias'])}</b> | @{esc(u['public_id'] or '—')}\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
-        markup = kb([[("@"+u['public_id'],f"view:{u['tg_id']}"),("✉️ دایرکت",f"dm:{u['tg_id']}")],[("❤️ لایک",f"like:{u['tg_id']}"),("💬 درخواست چت",f"request:{u['tg_id']}")],[("🚩 گزارش",f"report:{u['tg_id']}"),("🚫 بلاک",f"block:{u['tg_id']}")]])
+        markup = kb([[("@"+u['public_id'],f"view:{u['public_id']}"),("✉️ دایرکت",f"dm:{u['public_id']}")],[("❤️ لایک",f"like:{u['public_id']}"),("💬 درخواست چت",f"request:{u['public_id']}")],[("💚 افزودن به دوستان",f"friendadd:{u['public_id']}")],[("🚩 گزارش",f"report:{u['public_id']}"),("🚫 بلاک",f"block:{u['public_id']}")]])
         if u["photo_id"]:
             await context.bot.send_photo(tg, u["photo_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
         else:
@@ -609,7 +609,7 @@ async def requests_menu(update, context):
         await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=HOME); return
     for r in rows:
         await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])} | @{esc(r['public_id'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
-          parse_mode=ParseMode.HTML, reply_markup=kb([[("@"+r['public_id'], "view:"+str(r['sender']))],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
+          parse_mode=ParseMode.HTML, reply_markup=kb([[("@"+r['public_id'], "view:"+r['public_id'])],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
 
 async def inbox_menu(update, context):
     tg=update.effective_user.id; p=await db()
@@ -645,7 +645,7 @@ async def friends_menu(update, context):
     if not rows:
         await update.effective_message.reply_text("هنوز دوستی ثبت‌شده‌ای نداری؛ لایک دوطرفه اینجا ذخیره می‌شه.",reply_markup=HOME); return
     for x in rows:
-        await update.effective_message.reply_text(f"💚 {esc(x['alias'])} | @{esc(x['public_id'])}\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML)
+        await update.effective_message.reply_text(f"💚 {esc(x['alias'])} | @{esc(x['public_id'])}\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML, reply_markup=kb([[("👤 دیدن پروفایل", f"view:{x['public_id']}")]]))
 
 async def history_menu(update, context):
     tg=update.effective_user.id; p=await db()
@@ -676,13 +676,22 @@ async def random_chat(update, context):
     if active:
         await update.effective_message.reply_text("الان یک گفتگوی فعال داری؛ اول اون رو تموم کن.",reply_markup=HOME); return
     await p.execute("DELETE FROM random_queue WHERE tg_id=$1",tg)
-    peer=await p.fetchrow("SELECT q.tg_id FROM random_queue q JOIN users u ON u.tg_id=q.tg_id WHERE q.tg_id<>$1 AND u.hidden=0 AND u.alias IS NOT NULL AND u.online_at>=NOW()-INTERVAL 5 MINUTE AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=q.tg_id) OR (b.blocker=q.tg_id AND b.blocked=$1)) ORDER BY q.created_at LIMIT 1",tg)
+    peer=await p.fetchrow("SELECT q.tg_id,u.public_id FROM random_queue q JOIN users u ON u.tg_id=q.tg_id WHERE q.tg_id<>$1 AND u.hidden=0 AND u.alias IS NOT NULL AND u.online_at>=NOW()-INTERVAL 5 MINUTE AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=q.tg_id) OR (b.blocker=q.tg_id AND b.blocked=$1)) ORDER BY q.created_at LIMIT 1",tg)
     if peer:
         other=peer["tg_id"]; await p.execute("DELETE FROM random_queue WHERE tg_id IN ($1,$2)",tg,other)
         await p.execute("INSERT INTO chats(user1,user2) VALUES($1,$2)",tg,other)
         for uid in (tg,other):
-            try: await context.bot.send_message(uid,"🎲 یک هم‌صحبت پیدا شد! چت ناشناس شروع شد. برای پایان از «🛑 قطع گفتگو» استفاده کن.",reply_markup=HOME)
-            except Exception: pass
+            other_user = await get_user(other if uid == tg else tg)
+            peer_id = other_user.get("public_id") or "—"
+            try:
+                await context.bot.send_message(
+                    uid,
+                    f"🎲 یک هم‌صحبت پیدا شد! چت شروع شد.\nآیدی عمومی هم‌صحبت: @{esc(peer_id)}\nبرای دیدن پروفایلش از دکمه زیر استفاده کن. برای پایان چت، «🛑 قطع گفتگو» رو بزن.",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=kb([[("👤 دیدن پروفایل هم‌صحبت", f"view:{peer_id}")], [("🏠 منو", "home")]])
+                )
+            except Exception:
+                log.warning("Could not notify random chat participant %s", uid)
     else:
         await p.execute("INSERT INTO random_queue(tg_id) VALUES($1) ON DUPLICATE KEY UPDATE created_at=CURRENT_TIMESTAMP",tg)
         await update.effective_message.reply_text("⏳ وارد صف شدی؛ به محض پیدا شدن یک نفر وصل می‌شی.",reply_markup=kb([[("❌ خروج از صف","random_cancel")]]))
