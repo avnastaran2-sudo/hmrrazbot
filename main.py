@@ -173,14 +173,13 @@ def kb(rows):
 HOME = ReplyKeyboardMarkup([
     [KeyboardButton("💎 موجودی"), KeyboardButton("💌 پیام ناشناس")],
     [KeyboardButton("🌐 RAMUREgram"), KeyboardButton("👤 پروفایل من")],
-    [KeyboardButton("⚙️ تنظیمات"), KeyboardButton("🎫 پشتیبانی")],
-    [KeyboardButton("ℹ️ توضیحات")]
+    [KeyboardButton("⚙️ تنظیمات"), KeyboardButton("🎫 پشتیبانی")]
 ], resize_keyboard=True, is_persistent=True)
 ACTIVE_HOME = ReplyKeyboardMarkup([
     [KeyboardButton("💎 موجودی"), KeyboardButton("💌 پیام ناشناس")],
     [KeyboardButton("🌐 RAMUREgram"), KeyboardButton("👤 پروفایل من")],
     [KeyboardButton("⚙️ تنظیمات"), KeyboardButton("🎫 پشتیبانی")],
-    [KeyboardButton("ℹ️ توضیحات")], [KeyboardButton("🛑 قطع مکالمه")]
+    [KeyboardButton("🛑 قطع مکالمه")]
 ], resize_keyboard=True, is_persistent=True)
 
 SECTION_HOME = ReplyKeyboardMarkup([
@@ -710,9 +709,11 @@ async def section_description(update, context):
         "settings": "⚙️ از این قسمت میزان دیده‌شدن و حریم خصوصی حسابت رو کنترل کن. می‌تونی نمایش پروفایل رو خاموش یا روشن کنی، دسترسی دیگران رو محدود کنی، موقعیت ذخیره‌شده رو پاک کنی، درخواست بررسی بدی و حساب‌ها یا دسترسی‌های ناخواسته رو مدیریت کنی.",
         "support": "🎫 اگر مشکلی داری، سؤالی برات پیش اومده یا پیشنهادی داری، پیام خودت رو به‌صورت تیکت بفرست. پاسخ مدیر و وضعیت پیگیری رو از همین قسمت می‌تونی ببینی.",
         "diamonds": "💎 موجودی، تعداد الماس‌های حسابته. از این بخش می‌تونی موجودی رو ببینی، با دعوت عضو جدید پاداش بگیری یا برای افزایش موجودی روش پرداخت رو انتخاب کنی. بعد از پرداخت، رسید رو بفرست؛ شارژ پس از بررسی و تأیید انجام می‌شه.",
-        "general": "🦌 RAMURE فقط یک ربات نیست؛ فضاییه برای ارتباط‌های تازه، حرف‌های ناگفته و تجربه‌های متفاوت. با هویت خودت، اما با اختیار کامل روی میزان دیده‌شدنت؛ کشف کن، ارتباط بساز و مسیر خودت رو انتخاب کن. خوش اومدی به RAMURE."
     }
-    await update.effective_message.reply_text(descriptions.get(section, descriptions["general"]), reply_markup=SECTION_HOME)
+    description = descriptions.get(section)
+    if not description:
+        return
+    await update.effective_message.reply_text(description, reply_markup=SECTION_HOME)
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
