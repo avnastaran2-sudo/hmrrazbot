@@ -410,10 +410,11 @@ async def diamonds_menu(update, context):
 
 async def diamond_add_menu(update, context):
     await update.effective_message.reply_text(
-        "روش افزایش موجودی رو انتخاب کن:",
-        reply_markup=kb([[("💠 واریز TON", "topup:ton")],
-                         [("💳 واریز ریالی", "topup:rial")],
-                         [("بازگشت", "diamonds")]])
+        "➕ افزایش موجودی\n\nروش پرداخت رو انتخاب کن. مبلغ بر اساس تعداد الماس محاسبه می‌شه و بعد از پرداخت، رسید برای بررسی ارسال می‌شه.",
+        reply_markup=kb([[("💠 پرداخت با TON", "topup:ton")],
+                         [("💳 پرداخت ریالی", "topup:rial")],
+                         [("↩️ بازگشت به کیف الماس", "diamonds")],
+                         [("🏠 منوی اصلی", "home")]])
     )
 
 
@@ -1228,6 +1229,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await set_state(tg,"edit_city"); await q.message.reply_text("اسم شهر جدیدت رو بنویس؛ برای لغو «رد» رو بفرست.", reply_markup=ReplyKeyboardRemove())
         else:
             await set_state(tg,"edit_"+field); await q.message.reply_text("مقدار جدید رو بفرست.")
+    elif data=="lookup":
+        await lookup_profile(update,context)
     elif data=="discover":
         context.user_data["discover_filter"] = "online"
         await discover(update,context)
@@ -1654,7 +1657,7 @@ async def footprint(update,context):
     views=await p.fetchval("SELECT COUNT(*) FROM profile_views WHERE viewed=$1",tg)
     visitors=await p.fetchval("SELECT COUNT(DISTINCT viewer) FROM profile_views WHERE viewed=$1",tg)
     likes=await p.fetchval("SELECT COUNT(*) FROM likes WHERE liked=$1",tg)
-    await update.effective_message.reply_text(f"🕵️ ردپای پروفایلت\n👁 بازدیدها: {views}\n👥 بازدیدکننده‌های متفاوت: {visitors}\n❤️ پسندها: {likes}\nهویت بازدیدکننده‌ها نمایش داده نمی‌شه.",reply_markup=HOME)
+    await update.effective_message.reply_text(f"🕵️ <b>آمار و ردپای پروفایل</b>\n\n👁 بازدیدها: {views}\n👥 بازدیدکننده‌های متفاوت: {visitors}\n❤️ پسندها: {likes}\n\nهویت بازدیدکننده‌ها نمایش داده نمی‌شه.",parse_mode=ParseMode.HTML,reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 async def leaderboard(update,context):
     p=await db(); rows=await p.fetch("SELECT alias,public_id,points FROM users WHERE alias IS NOT NULL AND hidden=0 ORDER BY points DESC,online_at DESC LIMIT 10")
     lines=[f"{i+1}. {esc(x['alias'])} · @{esc(x['public_id'])} — {x['points']} امتیاز" for i,x in enumerate(rows)]
