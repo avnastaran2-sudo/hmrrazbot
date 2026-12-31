@@ -1020,7 +1020,10 @@ async def admin_panel(update, context):
     chats=await p.fetchval("SELECT COUNT(*) FROM chats WHERE active=1")
     reports=await p.fetchval("SELECT COUNT(*) FROM reports")
     pending=await p.fetch("SELECT v.id,u.public_id,u.alias FROM verification_requests v JOIN users u ON u.tg_id=v.user_id WHERE v.status='pending' ORDER BY v.id DESC LIMIT 10")
-    await update.effective_message.reply_text(f"🛠 پنل مدیریت RAMURE\n👤 کاربران: {users}\n🟢 فعال در ۵ دقیقه اخیر: {active}\n💬 چت‌های فعال: {chats}\n🚩 گزارش‌ها: {reports}",reply_markup=kb([[("درخواست‌های تأیید","admin_verifications")]]))
+    buttons = [[("درخواست‌های تأیید","admin_verifications")]]
+    if tg == OWNER_ID:
+        buttons.append([("💎 درخواست‌های شارژ","diamond_topups"),("💎 انتقال موجودی","diamond_transfer")])
+    await update.effective_message.reply_text(f"🛠 پنل مدیریت RAMURE\n👤 کاربران: {users}\n🟢 فعال در ۵ دقیقه اخیر: {active}\n💬 چت‌های فعال: {chats}\n🚩 گزارش‌ها: {reports}",reply_markup=kb(buttons))
     for v in pending:
         await update.effective_message.reply_text(f"☑️ {esc(v['alias'])} | @{esc(v['public_id'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("تأیید","verifyok:"+str(v["id"]))]]))
 
@@ -1029,7 +1032,57 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg=q.from_user.id; data=q.data
     await ensure_user(tg)
     p=await db()
-    if data=="home":
+    if data == "diamonds":
+        await diamonds_menu(update, context)
+    elif data == "diamond_add":
+        await diamond_add_menu(update, context)
+    elif data == "diamond_referral":
+        await diamond_referral_menu(update, context)
+    elif data == "topup:ton":
+        await set_state(tg, "diamond_amount_ton")
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۱۶). مبلغ TON خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
+    elif data == "topup:rial":
+        await set_state(tg, "diamond_amount_rial")
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۱۶). مبلغ ریالی خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
+    elif data == "diamond_transfer":
+        if tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه انتقال موجودی داره.", show_alert=True)
+            return
+        await set_state(tg, "owner_transfer_public")
+        await q.message.reply_text("شناسه عمومی کاربر رو وارد کن (مثلاً HR12AB34).", reply_markup=ReplyKeyboardRemove())
+    elif data == "diamond_topups":
+        if tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه بررسی پرداخت داره.", show_alert=True)
+            return
+        rows = await p.fetch("SELECT id,user_id,public_id,method,amount_diamonds,amount_ton,amount_rial FROM diamond_topups WHERE status='pending' ORDER BY id DESC LIMIT 20")
+        if not rows:
+            await q.message.reply_text("درخواست شارژ در انتظار بررسی وجود نداره.")
+        for row in rows:
+            expected = format(row["amount_rial"], ",")+" ریال" if row["method"] == "rial" else fmt_ton(row["amount_ton"])+" TON"
+            await q.message.reply_text(
+                "درخواست #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+
+                "\nشناسه: @"+str(row["public_id"] or "—")+"\nتعداد: "+str(row["amount_diamonds"])+
+                " الماس\nمبلغ محاسبه‌شده: "+expected+
+                "\nرسید در پیام جداگانه‌ای که هنگام ثبت درخواست برای مالک ارسال شده نمایش داده شده.",
+                reply_markup=kb([[("تأیید", "topupapprove:"+str(row["id"])),("رد", "topupreject:"+str(row["id"]))]])
+            )
+    elif data.startswith("topupapprove:") or data.startswith("topupreject:"):
+        if tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه بررسی پرداخت داره.", show_alert=True)
+            return
+        order_id = int(data.split(":")[1])
+        approve = data.startswith("topupapprove:")
+        order = await review_diamond_topup(order_id, tg, approve)
+        if not order:
+            await q.answer("این درخواست قبلاً بررسی شده یا وجود نداره.", show_alert=True)
+            return
+        result_text = "پرداخت تأیید شد و الماس‌ها شارژ شدند." if approve else "درخواست پرداخت رد شد؛ موجودی تغییری نکرد."
+        await q.message.reply_text(result_text)
+        try:
+            await context.bot.send_message(order["user_id"], "💎 درخواست شارژ #"+str(order_id)+": "+result_text)
+        except Exception:
+            pass
+    elif data=="home":
         await q.message.reply_text("منوی اصلی RAMURE 🌙",reply_markup=HOME)
     elif data=="profile":
         caption = await profile_text(tg)
