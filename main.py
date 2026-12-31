@@ -175,6 +175,10 @@ ACTIVE_HOME = ReplyKeyboardMarkup([
     [KeyboardButton("⚙️ تنظیمات"), KeyboardButton("🎫 پشتیبانی")],
     [KeyboardButton("ℹ️ توضیحات")], [KeyboardButton("🛑 قطع مکالمه")]
 ], resize_keyboard=True, is_persistent=True)
+
+SECTION_HOME = ReplyKeyboardMarkup([
+    [KeyboardButton("ℹ️ توضیحات"), KeyboardButton("🏠 منوی اصلی")]
+], resize_keyboard=True, is_persistent=True)
 RAMUREGRAM_MENU = kb([
     [("💬 دایرکت","directinbox"),("💌 درخواست‌های چت","requests")],
     [("📜 تاریخچه چت","history"),("👥 دوستان","friends")],
@@ -602,6 +606,25 @@ async def set_state(tg, state, data=""):
     p = await db()
     await p.execute("UPDATE users SET state=$2,state_data=$3 WHERE tg_id=$1", tg, state, data)
 
+async def reset_section_state(tg):
+    p = await db()
+    await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+
+
+async def section_description(update, context):
+    section = context.user_data.get("current_section", "general")
+    descriptions = {
+        "anonymous": "💌 اینجا لینک اختصاصی خودت رو می‌گیری و با دیگران به اشتراک می‌ذاری. هرکس از طریق لینک وارد بشه می‌تونه بدون نمایش نام و آیدی تلگرامش برات پیام بنویسه. پیام‌های دریافتی رو از صندوق پیام بخون و در صورت تمایل پاسخ بده.",
+        "gram": "🌐 این فضا برای آشنایی و ارتباطه. افراد فعال رو ببین، پروفایل‌ها رو بررسی کن، برای گفت‌وگو درخواست بفرست یا دایرکت بده. می‌تونی دوست پیدا کنی، پیام‌های قبلی رو مرور کنی و در بخش‌های اجتماعی سؤال، نظر یا محتوای دلخواهت رو با بقیه به اشتراک بذاری.",
+        "profile": "👤 اینجا اطلاعاتی رو که دیگران برای شناختنت می‌بینن مدیریت می‌کنی. مشخصات و علایقت رو کامل کن، متن معرفی و تصویرت رو تغییر بده و فقط اطلاعاتی رو نگه دار که با نمایش اون‌ها راحتی.",
+        "settings": "⚙️ از این قسمت میزان دیده‌شدن و حریم خصوصی حسابت رو کنترل کن. می‌تونی نمایش پروفایل رو خاموش یا روشن کنی، دسترسی دیگران رو محدود کنی، موقعیت ذخیره‌شده رو پاک کنی، درخواست بررسی بدی و حساب‌ها یا دسترسی‌های ناخواسته رو مدیریت کنی.",
+        "support": "🎫 اگر مشکلی داری، سؤالی برات پیش اومده یا پیشنهادی داری، پیام خودت رو به‌صورت تیکت بفرست. پاسخ مدیر و وضعیت پیگیری رو از همین قسمت می‌تونی ببینی.",
+        "diamonds": "💎 موجودی، تعداد الماس‌های حسابته. از این بخش می‌تونی موجودی رو ببینی، با دعوت عضو جدید پاداش بگیری یا برای افزایش موجودی روش پرداخت رو انتخاب کنی. بعد از پرداخت، رسید رو بفرست؛ شارژ پس از بررسی و تأیید انجام می‌شه.",
+        "general": "🌙 از منوی اصلی، بخشی رو که لازم داری انتخاب کن. با زدن هر بخش وارد فضای همون قابلیت می‌شی و راهنمای مربوط به همون قسمت رو از دکمه توضیحات می‌بینی."
+    }
+    await update.effective_message.reply_text(descriptions.get(section, descriptions["general"]), reply_markup=SECTION_HOME)
+
+
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
     await ensure_user(tg)
@@ -611,6 +634,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["skip_relay"] = bool(state)
     value = (update.message.text or "").strip()
     if not value:
+        return
+    if value == "🏠 منوی اصلی":
+        await reset_section_state(tg)
+        context.user_data["skip_relay"] = True
+        await send_home(update)
+        return
+    if value == "ℹ️ توضیحات":
+        context.user_data["skip_relay"] = True
+        await section_description(update, context)
         return
     if not state:
         menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "💚 درخواست‌های دوستی": friend_requests_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "💎 موجودی": diamonds_menu, "🛑 قطع گفتگو": end_chat}
@@ -1616,7 +1648,10 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p=await db()
     chat=await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
     if not chat:
-        await message.reply_text("هنوز وارد چتی نشدی. از منوی RAMURE «پیدا کردن آدم‌ها» رو انتخاب کن.", reply_markup=HOME)
+        navigation = {"💎 موجودی","💌 پیام ناشناس","🌐 RAMUREgram","👤 پروفایل من","⚙️ تنظیمات","🎫 پشتیبانی","ℹ️ توضیحات","🏠 منوی اصلی","🔎 پیدا کردن آدم‌ها","🆔 جستجوی آیدی","💌 درخواست‌های چت","📥 صندوق پیام","🔗 لینک ناشناس من","👥 دوستان","💚 درخواست‌های دوستی","📜 تاریخچه چت","🎲 چت تصادفی","❓ سؤال روز","💡 شروع مکالمه","🖤 رازخانه","📝 دیوار اجتماعی","🎭 بازی‌ها","🏆 امتیازها","🕵️ ردپا","💞 سازگاری","🕰 نامه آینده","⏳ پیام محوشونده","🛑 قطع گفتگو","🛑 قطع مکالمه"}
+        if (message.text or "").strip() in navigation:
+            return
+        await message.reply_text("برای شروع گفتگو، از بخش ارتباط یک کاربر رو انتخاب کن یا چت تصادفی رو شروع کن.", reply_markup=HOME)
         return
     other=chat["user2"] if chat["user1"]==tg else chat["user1"]
     blocked=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
