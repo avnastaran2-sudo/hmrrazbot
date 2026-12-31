@@ -258,7 +258,7 @@ async def ensure_user(tg):
                     tg, secrets.token_urlsafe(9))
     await p.execute("UPDATE users SET online_at=now(), public_id=COALESCE(public_id,$2) WHERE tg_id=$1", tg, "HR"+secrets.token_hex(5).upper())
 
-async def send_home(update, text="به همراز خوش اومدی 🌙\nاینجا می‌تونی بدون نمایش آیدی و شماره، با آدم‌ها آشنا بشی."):
+async def send_home(update, text="به RAMURE خوش اومدی 🌙\nاینجا می‌تونی بدون نمایش آیدی و شماره، با آدم‌ها آشنا بشی."):
     target = update.effective_message
     await target.reply_text(text, reply_markup=HOME)
 
@@ -290,7 +290,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     u = await get_user(tg)
     if not u["alias"]:
-        await update.message.reply_text("به همراز خوش اومدی 🌙\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.")
+        await update.message.reply_text("به RAMURE خوش اومدی 🌙\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.")
         p = await db()
         await p.execute("UPDATE users SET state='set_alias' WHERE tg_id=$1", tg)
         return
@@ -309,7 +309,7 @@ async def profile_text(tg):
             f"✨ وضعیت: {esc(u.get('status_text') or '—')}\n"
             f"🎭 شخصیت: {esc(u.get('personality') or 'هنوز انجام ندادی')}\n"
             f"🏅 امتیاز: {u.get('points') or 0}\n"
-            f"🏅 نشان: {'☑️ تأییدشده' if u.get('verified') else '🌱 عضو همراز'}")
+            f"🏅 نشان: {'☑️ تأییدشده' if u.get('verified') else '🌱 عضو RAMURE'}")
 def esc(s):
     from html import escape
     return escape(str(s or ""))
@@ -468,7 +468,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         days=max(1,min(365,int(state.split(":",1)[1])))
         await p.execute("INSERT INTO time_capsules(user_id,body,deliver_at) VALUES($1,$2,DATE_ADD(NOW(), INTERVAL $3 DAY))",tg,value[:2000],days)
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
-        await update.message.reply_text(f"نامه‌ات ثبت شد و حدود {days} روز دیگه، وقتی به همراز برگردی بهت تحویل داده می‌شه. 🕰",reply_markup=HOME)
+        await update.message.reply_text(f"نامه‌ات ثبت شد و حدود {days} روز دیگه، وقتی به RAMURE برگردی بهت تحویل داده می‌شه. 🕰",reply_markup=HOME)
     elif state == "compat_target":
         target=await p.fetchrow("SELECT * FROM users WHERE UPPER(public_id)=UPPER($1) AND alias IS NOT NULL AND hidden=0",value[:16])
         await p.execute("UPDATE users SET state='' WHERE tg_id=$1",tg)
@@ -533,7 +533,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reported = int(state.split(":")[1])
         await p.execute("INSERT INTO reports(reporter,reported,reason) VALUES($1,$2,$3)", tg, reported, value[:500])
         await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
-        await update.message.reply_text("گزارشت ثبت شد. ممنون که کمک می‌کنی همراز امن بمونه.", reply_markup=HOME)
+        await update.message.reply_text("گزارشت ثبت شد. ممنون که کمک می‌کنی RAMURE امن بمونه.", reply_markup=HOME)
         for admin_id in ADMIN_IDS:
             try:
                 await context.bot.send_message(admin_id, f"🚩 گزارش جدید\nگزارش‌دهنده: <code>{tg}</code>\nکاربر گزارش‌شده: <code>{reported}</code>\nدلیل: {esc(value[:500])}", parse_mode=ParseMode.HTML)
@@ -691,7 +691,7 @@ async def admin_panel(update, context):
     chats=await p.fetchval("SELECT COUNT(*) FROM chats WHERE active=1")
     reports=await p.fetchval("SELECT COUNT(*) FROM reports")
     pending=await p.fetch("SELECT v.id,u.public_id,u.alias FROM verification_requests v JOIN users u ON u.tg_id=v.user_id WHERE v.status='pending' ORDER BY v.id DESC LIMIT 10")
-    await update.effective_message.reply_text(f"🛠 پنل مدیریت همراز\n👤 کاربران: {users}\n🟢 فعال در ۵ دقیقه اخیر: {active}\n💬 چت‌های فعال: {chats}\n🚩 گزارش‌ها: {reports}",reply_markup=kb([[("درخواست‌های تأیید","admin_verifications")]]))
+    await update.effective_message.reply_text(f"🛠 پنل مدیریت RAMURE\n👤 کاربران: {users}\n🟢 فعال در ۵ دقیقه اخیر: {active}\n💬 چت‌های فعال: {chats}\n🚩 گزارش‌ها: {reports}",reply_markup=kb([[("درخواست‌های تأیید","admin_verifications")]]))
     for v in pending:
         await update.effective_message.reply_text(f"☑️ {esc(v['alias'])} | @{esc(v['public_id'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("تأیید","verifyok:"+str(v["id"]))]]))
 
@@ -701,7 +701,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await ensure_user(tg)
     p=await db()
     if data=="home":
-        await q.message.reply_text("منوی اصلی همراز 🌙",reply_markup=HOME)
+        await q.message.reply_text("منوی اصلی RAMURE 🌙",reply_markup=HOME)
     elif data=="profile":
         await q.message.reply_text(await profile_text(tg),parse_mode=ParseMode.HTML,reply_markup=kb([[("✏️ ویرایش","editprofile")], [("🏠 منو","home")]]))
     elif data.startswith("view:"):
@@ -835,7 +835,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 a,b=sorted((tg,other))
                 await p.execute("INSERT INTO friends(user1,user2) VALUES($1,$2) ON DUPLICATE KEY UPDATE user1=user1",a,b)
                 await q.message.reply_text("💚 مچ دوطرفه شد! شما به فهرست دوستان هم اضافه شدید.")
-                try: await context.bot.send_message(other,"💚 یک مچ دوطرفه جدید داری! از بخش دوستان همراز ببینش.")
+                try: await context.bot.send_message(other,"💚 یک مچ دوطرفه جدید داری! از بخش دوستان RAMURE ببینش.")
                 except Exception: pass
             try: await context.bot.send_message(other,"🖤 یک نفر به پروفایلت علاقه نشون داده. هویتش تا وقتی علاقه دوطرفه نشه مخفی می‌مونه. برای دیدن آمار، بخش «ردپا» رو باز کن.")
             except Exception: pass
@@ -897,7 +897,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not r:
             await q.message.reply_text("درخواست معتبر نیست یا یکی از شما در چت دیگری است."); return
         a=await get_user(sender_id); b=await get_user(tg)
-        await q.message.reply_text("چت ناشناس شروع شد. پیام‌هات از طریق همراز ردوبدل می‌شن.")
+        await q.message.reply_text("چت ناشناس شروع شد. پیام‌هات از طریق RAMURE ردوبدل می‌شن.")
         for uid in (tg, sender_id):
             try:
                 await context.bot.send_message(uid,"🌙 درخواست پذیرفته شد. الان به‌صورت ناشناس متصل شدی. پیام بفرست؛ برای پایان از دکمه «🛑 قطع گفتگو» استفاده کن.",reply_markup=HOME)
@@ -1009,7 +1009,7 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p=await db()
     chat=await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1",tg)
     if not chat:
-        await message.reply_text("هنوز وارد چتی نشدی. از منوی همراز «پیدا کردن آدم‌ها» رو انتخاب کن.", reply_markup=HOME)
+        await message.reply_text("هنوز وارد چتی نشدی. از منوی RAMURE «پیدا کردن آدم‌ها» رو انتخاب کن.", reply_markup=HOME)
         return
     other=chat["user2"] if chat["user1"]==tg else chat["user1"]
     blocked=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
@@ -1062,7 +1062,7 @@ async def social_board(update,context,category):
     rows=await p.fetch("SELECT s.id,s.body,(SELECT COUNT(*) FROM social_post_likes l WHERE l.post_id=s.id) likes FROM social_posts s WHERE s.category=$1 ORDER BY s.id DESC LIMIT 12",category)
     title={"confession":"اعتراف‌های ناشناس","quote":"دیوار جمله‌ها","music":"پیشنهادهای موسیقی","room:film":"اتاق فیلم و سریال","room:music":"اتاق موسیقی","room:psychology":"اتاق روان‌شناسی","room:free":"بحث آزاد"}.get(category,"دیوار")
     for x in rows:
-        author="ناشناس" if category=="confession" else "عضو همراز"
+        author="ناشناس" if category=="confession" else "عضو RAMURE"
         await update.effective_message.reply_text(f"#{x['id']} · {author}\n\n{esc(x['body'])}\n\n❤️ {x['likes']}",parse_mode=ParseMode.HTML,reply_markup=kb([[("❤️ پسند","postlike:"+str(x["id"])),("🚩 گزارش","postreport:"+str(x["id"]))]]))
     labels={"confession":"ثبت اعتراف","quote":"نوشتن جمله","music":"معرفی آهنگ","room:film":"ارسال به اتاق","room:music":"ارسال به اتاق","room:psychology":"ارسال به اتاق","room:free":"ارسال به اتاق"}
     await update.effective_message.reply_text("📝 "+title,reply_markup=kb([[(labels.get(category,"ارسال"),"postnew:"+category)],[("بازگشت","socialhub")]]))
@@ -1096,7 +1096,7 @@ async def footprint(update,context):
 async def leaderboard(update,context):
     p=await db(); rows=await p.fetch("SELECT alias,public_id,points FROM users WHERE alias IS NOT NULL AND hidden=0 ORDER BY points DESC,online_at DESC LIMIT 10")
     lines=[f"{i+1}. {esc(x['alias'])} · @{esc(x['public_id'])} — {x['points']} امتیاز" for i,x in enumerate(rows)]
-    await update.effective_message.reply_text("🏆 برترین اعضای همراز\n\n"+("\n".join(lines) if lines else "هنوز امتیازی ثبت نشده."),parse_mode=ParseMode.HTML,reply_markup=kb([[("🎯 مأموریت‌های روزانه","missions")],[("🏠 منو","home")]]))
+    await update.effective_message.reply_text("🏆 برترین اعضای RAMURE\n\n"+("\n".join(lines) if lines else "هنوز امتیازی ثبت نشده."),parse_mode=ParseMode.HTML,reply_markup=kb([[("🎯 مأموریت‌های روزانه","missions")],[("🏠 منو","home")]]))
 async def missions_menu(update,context):
     tg=update.effective_user.id; p=await db()
     checks=[("answer","پاسخ به سؤال روز","SELECT COUNT(*) FROM daily_answers WHERE user_id=$1 AND question_day=CURDATE()",1),("post","انتشار یک مطلب","SELECT COUNT(*) FROM social_posts WHERE author=$1 AND DATE(created_at)=CURDATE()",2),("views","دیدن سه پروفایل","SELECT COUNT(DISTINCT viewed) FROM profile_views WHERE viewer=$1 AND DATE(viewed_at)=CURDATE()",2)]
