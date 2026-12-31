@@ -938,7 +938,7 @@ async def profile_text(tg):
     u = await get_user(tg)
     if not u or not u["alias"]:
         return "هنوز پروفایلت کامل نیست."
-    return (f"👤 <b>{esc(u['alias'])}</b>{esc(u['public_id'] or '—')}\n"
+    return (f"👤 <b>{esc(u['alias'])}</b>\\n"
             f"🎂 سن: {u['age'] or 'ثبت نشده'}\n"
             f"📍 شهر: {esc(u['city'] or 'ثبت نشده')}\n"
             f"📝 درباره من: {esc(u['bio'] or '—')}\n"
@@ -1517,7 +1517,7 @@ async def discover(update, context):
         await update.effective_message.reply_text("فعلاً کاربر فعالی با این فیلتر پیدا نشد.", reply_markup=kb([[("🏠 منوی اصلی","home")]]))
         return
     for u in rows:
-        text = f"👤 <b>{esc(u['alias'])}</b>{esc(u['public_id'] or '—')}\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
+        text = f"👤 <b>{esc(u['alias'])}</b>\\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\\n{esc(u['bio'] or '')}\\n✨ {esc(u['interests'] or '')}\\n❤️ لایک‌ها: {u['likes_count']}"
         markup = kb([[("@"+u['public_id'],f"view:{u['public_id']}"),("✉️ دایرکت",f"dm:{u['public_id']}")],[("❤️ لایک",f"like:{u['public_id']}"),("💬 درخواست چت",f"request:{u['public_id']}")],[("💚 افزودن به دوستان",f"friendadd:{u['public_id']}")],[("🚩 گزارش",f"report:{u['public_id']}"),("🚫 بلاک",f"block:{u['public_id']}")]])
         if u["photo_id"]:
             await context.bot.send_photo(tg, u["photo_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
@@ -1532,7 +1532,7 @@ async def requests_menu(update, context):
     if not rows:
         await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=kb([[("🏠 منوی اصلی","home")]])); return
     for r in rows:
-        await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])}{esc(r['public_id'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
+        await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
           parse_mode=ParseMode.HTML, reply_markup=kb([[("@"+r['public_id'], "view:"+r['public_id'])],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
     await update.effective_message.reply_text("پایان فهرست درخواست‌ها.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 
