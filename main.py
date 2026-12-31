@@ -937,7 +937,7 @@ async def profile_text(tg):
     u = await get_user(tg)
     if not u or not u["alias"]:
         return "هنوز پروفایلت کامل نیست."
-    return (f"👤 <b>{esc(u['alias'])}</b>\\n"
+    return (f"👤 <b>{esc(u['alias'])}</b>\n"
             f"🎂 سن: {u['age'] or 'ثبت نشده'}\n"
             f"📍 شهر: {esc(u['city'] or 'ثبت نشده')}\n"
             f"📝 درباره من: {esc(u['bio'] or '—')}\n"
@@ -1285,11 +1285,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
     elif state == "profile_lookup":
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
-        person = await resolve_user_ref(value)
-        if not person or person["tg_id"] == tg:
-            await update.message.reply_text("آیدی پیدا نشد. شناسه عمومی مثل HR12AB34 رو وارد کن.", reply_markup=HOME)
-        else:
-            await send_profile_card(context.bot, update.effective_chat.id, tg, person)
+        await update.message.reply_text("جست‌وجوی پروفایل با آیدی غیرفعاله؛ از بخش «پیدا کردن آدم‌ها» استفاده کن.", reply_markup=HOME)
     elif state == "direct_message":
         target = int(u["state_data"])
         blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, target)
@@ -1516,8 +1512,8 @@ async def discover(update, context):
         await update.effective_message.reply_text("فعلاً کاربر فعالی با این فیلتر پیدا نشد.", reply_markup=kb([[("🏠 منوی اصلی","home")]]))
         return
     for u in rows:
-        text = f"👤 <b>{esc(u['alias'])}</b>\\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\\n{esc(u['bio'] or '')}\\n✨ {esc(u['interests'] or '')}\\n❤️ لایک‌ها: {u['likes_count']}"
-        markup = kb([[("@"+u['public_id'],f"view:{u['public_id']}"),("✉️ دایرکت",f"dm:{u['public_id']}")],[("❤️ لایک",f"like:{u['public_id']}"),("💬 درخواست چت",f"request:{u['public_id']}")],[("💚 افزودن به دوستان",f"friendadd:{u['public_id']}")],[("🚩 گزارش",f"report:{u['public_id']}"),("🚫 بلاک",f"block:{u['public_id']}")]])
+        text = f"👤 <b>{esc(u['alias'])}</b>\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
+        markup = kb([[("👤 دیدن پروفایل",f"view:{u['public_id']}"),("✉️ دایرکت",f"dm:{u['public_id']}")],[("❤️ لایک",f"like:{u['public_id']}"),("💬 درخواست چت",f"request:{u['public_id']}")],[("💚 افزودن به دوستان",f"friendadd:{u['public_id']}")],[("🚩 گزارش",f"report:{u['public_id']}"),("🚫 بلاک",f"block:{u['public_id']}")]])
         if u["photo_id"]:
             await context.bot.send_photo(tg, u["photo_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
         else:
