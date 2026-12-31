@@ -132,7 +132,8 @@ HOME = ReplyKeyboardMarkup([
     [KeyboardButton("🆔 جستجوی آیدی")],
     [KeyboardButton("💌 درخواست‌های چت"), KeyboardButton("📥 صندوق پیام")],
     [KeyboardButton("🔗 لینک ناشناس من"), KeyboardButton("⚙️ تنظیمات")],
-    [KeyboardButton("👥 دوستان"), KeyboardButton("📜 تاریخچه چت")],
+    [KeyboardButton("👥 دوستان"), KeyboardButton("💚 درخواست‌های دوستی")],
+    [KeyboardButton("📜 تاریخچه چت")],
     [KeyboardButton("🎲 چت تصادفی"), KeyboardButton("❓ سؤال روز")],
     [KeyboardButton("💡 شروع مکالمه")],
     [KeyboardButton("🖤 رازخانه"), KeyboardButton("📝 دیوار اجتماعی")],
@@ -371,7 +372,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not value:
         return
     if not state:
-        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "🛑 قطع گفتگو": end_chat}
+        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "💚 درخواست‌های دوستی": friend_requests_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "🛑 قطع گفتگو": end_chat}
         if value in menu:
             context.user_data["skip_relay"] = True
             await menu[value](update, context)
@@ -647,6 +648,26 @@ async def friends_menu(update, context):
     for x in rows:
         await update.effective_message.reply_text(f"💚 {esc(x['alias'])} | @{esc(x['public_id'])}\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML, reply_markup=kb([[("👤 دیدن پروفایل", f"view:{x['public_id']}")]]))
 
+async def friend_requests_menu(update, context):
+    tg = update.effective_user.id
+    p = await db()
+    rows = await p.fetch("""SELECT fr.sender,u.alias,u.public_id,u.age,u.city
+        FROM friend_requests fr JOIN users u ON u.tg_id=fr.sender
+        WHERE fr.receiver=$1 AND fr.status='pending'
+        ORDER BY fr.created_at DESC LIMIT 30""", tg)
+    if not rows:
+        await update.effective_message.reply_text("درخواست دوستی جدیدی نداری.", reply_markup=HOME)
+        return
+    for r in rows:
+        pid = r.get("public_id") or ""
+        await update.effective_message.reply_text(
+            f"💚 درخواست دوستی از {esc(r['alias'])} | @{esc(pid)}\n{r['age'] or '—'} سال | {esc(r['city'] or '—')}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb([[("👤 دیدن پروفایل", f"view:{pid}")],
+                             [("قبول", f"friendaccept:{pid}"), ("رد", f"frienddecline:{pid}")]])
+        )
+
+
 async def history_menu(update, context):
     tg=update.effective_user.id; p=await db()
     rows=await p.fetch("SELECT m.sender,m.content_type,m.body FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE c.user1=$1 OR c.user2=$1 ORDER BY m.id DESC LIMIT 25",tg)
@@ -855,6 +876,71 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try: await context.bot.send_message(other,"🖤 یک نفر به پروفایلت علاقه نشون داده. هویتش تا وقتی علاقه دوطرفه نشه مخفی می‌مونه. برای دیدن آمار، بخش «ردپا» رو باز کن.")
             except Exception: pass
             await q.answer("لایک ثبت شد ❤️")
+    elif data == "friendrequests":
+        await friend_requests_menu(update, context)
+    elif data.startswith("friendadd:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        if not other or other == tg:
+            await q.message.reply_text("این آیدی معتبر نیست.")
+        else:
+            blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, other)
+            already = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friends WHERE (user1=$1 AND user2=$2) OR (user1=$2 AND user2=$1))", tg, other)
+            pending = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friend_requests WHERE sender=$1 AND receiver=$2 AND status='pending')", tg, other)
+            reverse = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friend_requests WHERE sender=$1 AND receiver=$2 AND status='pending')", other, tg)
+            if blocked:
+                await q.message.reply_text("امکان ارسال درخواست دوستی به این کاربر وجود نداره.")
+            elif already:
+                await q.message.reply_text("این کاربر از قبل در فهرست دوستانته.")
+            elif reverse:
+                a,b=sorted((tg,other))
+                await p.execute("INSERT INTO friends(user1,user2) VALUES($1,$2) ON DUPLICATE KEY UPDATE user1=user1",a,b)
+                await p.execute("UPDATE friend_requests SET status='accepted' WHERE sender=$1 AND receiver=$2",other,tg)
+                await q.message.reply_text("💚 درخواست دوستی متقابل بود؛ هر دو به فهرست دوستان اضافه شدید.")
+                try: await context.bot.send_message(other,"💚 درخواست دوستی‌ات پذیرفته شد؛ این کاربر به فهرست دوستانت اضافه شد.")
+                except Exception: pass
+            elif pending:
+                await q.message.reply_text("درخواست دوستی قبلاً فرستاده شده.")
+            else:
+                await p.execute("INSERT INTO friend_requests(sender,receiver,status) VALUES($1,$2,'pending') ON DUPLICATE KEY UPDATE status='pending',created_at=CURRENT_TIMESTAMP",tg,other)
+                me = await get_user(tg)
+                pid = me.get("public_id") or ""
+                await q.message.reply_text("💚 درخواست دوستی فرستاده شد.")
+                try:
+                    await context.bot.send_message(
+                        other,
+                        f"💚 درخواست دوستی از @{esc(pid)} دریافت کردی.",
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=kb([[("👤 دیدن پروفایل",f"view:{pid}")],
+                                         [("قبول درخواست","friendaccept:"+pid),("رد درخواست","frienddecline:"+pid)],
+                                         [("💚 درخواست‌های دوستی","friendrequests")]])
+                    )
+                except Exception:
+                    log.warning("Could not notify friend request recipient %s", other)
+    elif data.startswith("friendaccept:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        pending = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friend_requests WHERE sender=$1 AND receiver=$2 AND status='pending')",other,tg) if other else False
+        if not pending:
+            await q.message.reply_text("درخواست دوستی معتبر یا در انتظار نیست.")
+        else:
+            blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
+            if blocked:
+                await p.execute("UPDATE friend_requests SET status='declined' WHERE sender=$1 AND receiver=$2",other,tg)
+                await q.message.reply_text("به‌دلیل مسدودبودن ارتباط، درخواست پذیرفته نشد.")
+            else:
+                a,b=sorted((tg,other))
+                await p.execute("INSERT INTO friends(user1,user2) VALUES($1,$2) ON DUPLICATE KEY UPDATE user1=user1",a,b)
+                await p.execute("UPDATE friend_requests SET status='accepted' WHERE sender=$1 AND receiver=$2",other,tg)
+                await q.message.reply_text("💚 درخواست پذیرفته شد؛ این کاربر به فهرست دوستانت اضافه شد.")
+                try: await context.bot.send_message(other,"💚 درخواست دوستی‌ات پذیرفته شد؛ هر دو در فهرست دوستان RAMURE هستید.")
+                except Exception: pass
+    elif data.startswith("frienddecline:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        if other:
+            await p.execute("UPDATE friend_requests SET status='declined' WHERE sender=$1 AND receiver=$2 AND status='pending'",other,tg)
+        await q.message.reply_text("درخواست دوستی رد شد.")
     elif data.startswith("request:"):
         person = await resolve_user_ref(data.split(":",1)[1])
         other = person["tg_id"] if person else 0
