@@ -645,6 +645,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["current_section"] = section_by_button[value]
     if value == "🏠 منوی اصلی":
         await reset_section_state(tg)
+        context.user_data["current_section"] = "general"
         context.user_data["skip_relay"] = True
         await send_home(update)
         return
