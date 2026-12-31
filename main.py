@@ -23,12 +23,47 @@ OWNER_ID = int(os.getenv("OWNER_ID", "").strip() or (ADMIN_ID_LIST[0] if ADMIN_I
 if OWNER_ID:
     ADMIN_IDS.add(OWNER_ID)
 BOT_USERNAME = os.getenv("BOT_USERNAME", "RAMUREBOT")
+SPONSOR_CHANNEL = os.getenv("SPONSOR_CHANNEL", "@RAMURECHANNEL")
+CONTACT_PATTERN = re.compile(r"(?i)(?:https?://|www\\.|t\\.me/|telegram\\.me/|tg://|(?<![\\w.])@[a-z][a-z0-9_]{3,}|(?<![a-z0-9-])(?:[a-z0-9-]+\\.)+(?:com|net|org|io|me|co|ir|ru|fr|app|dev|info|biz)\\b|(?<!\\d)\\d{7,}(?!\\d))")
+CONTACT_BLOCK_STATES = {"anon_message","direct_message","set_alias","edit_alias","set_city","set_city_name","edit_city","edit_city_province","edit_city_name","set_bio","edit_bio","set_interests","edit_interests","edit_status","daily_answer","profile_lookup","compat_target"}
+
 TON_WALLET_ADDRESS = os.getenv("TON_WALLET_ADDRESS", "").strip()
 RIAL_CARD_NUMBER = os.getenv("RIAL_CARD_NUMBER", "").strip()
 RIAL_CARD_HOLDER = os.getenv("RIAL_CARD_HOLDER", "").strip()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("RAMURE")
 pool = None
+
+
+def contains_external_contact(value):
+    return bool(CONTACT_PATTERN.search(str(value or "")))
+
+
+async def sponsor_member(bot, user_id):
+    try:
+        member = await bot.get_chat_member(chat_id=SPONSOR_CHANNEL, user_id=user_id)
+        return member.status in ("member", "administrator", "creator")
+    except Exception:
+        log.exception("Sponsor channel membership check failed for user %s", user_id)
+        return False
+
+
+async def show_sponsor_gate(update, context, pending_args=None):
+    if pending_args is not None:
+        context.user_data["pending_start_args"] = list(pending_args)
+    await update.effective_message.reply_text(
+        "🔒 برای استفاده از RAMURE، اول عضو کانال اسپانسر شو.\\nبعد از عضویت، دکمه «عضو شدم» رو بزن تا دسترسی فعال بشه.",
+        reply_markup=kb([[("📢 عضویت در کانال RAMURE", "https://t.me/RAMURECHANNEL")],
+                         [("✅ عضو شدم", "sponsor_check")]])
+    )
+
+
+async def require_sponsor(update, context):
+    if await sponsor_member(context.bot, update.effective_user.id):
+        return True
+    await show_sponsor_gate(update, context)
+    return False
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -857,21 +892,28 @@ async def send_home(update, text="🌙 به RAMURE خوش اومدی.\n\nاین�
     await target.reply_text(text, reply_markup=HOME)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await sponsor_member(context.bot, update.effective_user.id):
+        await show_sponsor_gate(update, context, context.args)
+        return
+    await start_after_sponsor(update, context, context.args)
+
+
+async def start_after_sponsor(update: Update, context: ContextTypes.DEFAULT_TYPE, args=None):
     tg = update.effective_user.id
     is_new_user = await ensure_user(tg)
     await deliver_capsules(tg, context)
-    # Notify only configured owner/admin accounts whenever someone starts the bot.
     if tg not in ADMIN_IDS and ADMIN_IDS:
         person = update.effective_user
         uname = f"@{person.username}" if person.username else "ندارد"
         display = " ".join(x for x in [person.first_name, person.last_name] if x) or "بدون نام"
         for admin_id in ADMIN_IDS:
             try:
-                await context.bot.send_message(admin_id, f"🟢 کاربر جدید/فعال ربات را استارت کرد.\nنام تلگرامی: {esc(display)}\nآیدی عددی: <code>{tg}</code>\nیوزرنیم: {esc(uname)}", parse_mode=ParseMode.HTML)
+                await context.bot.send_message(admin_id, f"🟢 کاربر جدید/فعال ربات را استارت کرد.\\nنام تلگرامی: {esc(display)}\\nآیدی عددی: <code>{tg}</code>\\nیوزرنیم: {esc(uname)}", parse_mode=ParseMode.HTML)
             except Exception:
                 log.warning("Could not notify admin %s about /start", admin_id)
-    if context.args:
-        token = context.args[0]
+    args = list(args or [])
+    if args:
+        token = args[0]
         if token.startswith("ref_") and is_new_user:
             await apply_referral(tg, token[4:])
         p = await db()
@@ -879,14 +921,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if owner and owner["tg_id"] != tg:
             blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, owner["tg_id"])
             if blocked:
-                await update.message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.")
+                await update.effective_message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.")
                 return
             await p.execute("UPDATE users SET state='anon_message',state_data=$2 WHERE tg_id=$1", tg, str(owner["tg_id"]))
-            await update.message.reply_text("پیامت رو بنویس؛ هویت تلگرامی تو برای صاحب لینک نمایش داده نمی‌شه.")
+            await update.effective_message.reply_text("پیامت رو بنویس؛ هویت تلگرامی تو برای صاحب لینک نمایش داده نمی‌شه. ارسال آیدی و لینک در پیام‌ها مجاز نیست.")
             return
     u = await get_user(tg)
     if not u["alias"]:
-        await update.message.reply_text("🌙 به RAMURE خوش اومدی.\n\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\n\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\n\nبرای شروع، یه اسم مستعار انتخاب کن. 🖤")
+        await update.effective_message.reply_text("🌙 به RAMURE خوش اومدی.\\n\\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\\n\\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\\n\\nبرای شروع، یه اسم مستعار انتخاب کن. 🖤")
         p = await db()
         await p.execute("UPDATE users SET state='set_alias' WHERE tg_id=$1", tg)
         return
@@ -993,6 +1035,9 @@ async def section_description(update, context):
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
+    if not await require_sponsor(update, context):
+        context.user_data["skip_relay"] = True
+        return
     await ensure_user(tg)
     await deliver_capsules(tg, context)
     u = await get_user(tg)
@@ -1000,6 +1045,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["skip_relay"] = bool(state)
     value = (update.message.text or "").strip()
     if not value:
+        return
+    if (state in CONTACT_BLOCK_STATES or state.startswith("social_") or state.startswith("reply_inbox:") or state.startswith("capsule_write:")) and contains_external_contact(value):
+        context.user_data["skip_relay"] = True
+        await update.message.reply_text("🚫 ارسال آیدی، نام کاربری تلگرام، شماره تماس یا لینک در این بخش مجاز نیست. متن رو بدون اطلاعات تماس بفرست.")
         return
     section_by_button = {
         "💌 پیام ناشناس": "anonymous", "🌐 RAMUREgram": "gram",
@@ -1394,6 +1443,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def on_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["skip_relay"] = True
     tg = update.effective_user.id
+    if not await require_sponsor(update, context):
+        return
     await ensure_user(tg)
     u = await get_user(tg)
     if not u or u["state"] not in ("set_location", "edit_location"):
@@ -1407,6 +1458,9 @@ async def on_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
+    if not await require_sponsor(update, context):
+        context.user_data["skip_relay"] = True
+        return
     await ensure_user(tg)
     u = await get_user(tg)
     if u and (u.get("state") or "").startswith("vip_receipt:"):
@@ -1425,6 +1479,9 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
+    if not await require_sponsor(update, context):
+        context.user_data["skip_relay"] = True
+        return
     await ensure_user(tg)
     u = await get_user(tg)
     if u and (u.get("state") or "").startswith("vip_receipt:"):
@@ -1683,6 +1740,15 @@ async def admin_panel(update, context):
 async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q=update.callback_query; await q.answer()
     tg=q.from_user.id; data=q.data
+    if data == "sponsor_check":
+        if not await sponsor_member(context.bot, tg):
+            await q.message.reply_text("هنوز عضویتت در کانال تأیید نشده. بعد از عضویت دوباره بزن.")
+            return
+        args = context.user_data.pop("pending_start_args", [])
+        await start_after_sponsor(update, context, args)
+        return
+    if not await require_sponsor(update, context):
+        return
     await ensure_user(tg)
     if data == "home":
         context.user_data["current_section"] = "general"
@@ -2285,6 +2351,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.pop("skip_relay", False):
         return
+    if not await require_sponsor(update, context):
+        return
     message=update.effective_message
     if not message or not update.effective_user:
         return
@@ -2304,6 +2372,12 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if blocked:
         await p.execute("UPDATE chats SET active=false WHERE id=$1",chat["id"])
         await message.reply_text("این گفتگو در دسترس نیست.")
+        return
+    if message.text and contains_external_contact(message.text):
+        await message.reply_text("🚫 ارسال آیدی، نام کاربری تلگرام، شماره تماس یا لینک در چت مجاز نیست.")
+        return
+    if message.caption and contains_external_contact(message.caption):
+        await message.reply_text("🚫 ارسال آیدی، نام کاربری تلگرام، شماره تماس یا لینک در چت مجاز نیست.")
         return
     now_ts=datetime.now(timezone.utc).timestamp()
     last_ts=context.user_data.get("last_relay_at",0)
