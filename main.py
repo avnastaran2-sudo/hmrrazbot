@@ -653,22 +653,63 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await section_description(update, context)
         return
     if not state:
-        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "💚 درخواست‌های دوستی": friend_requests_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "💎 موجودی": diamonds_menu, "🛑 قطع گفتگو": end_chat}
+        menu = {
+            "👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover,
+            "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu,
+            "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink,
+            "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu,
+            "💚 درخواست‌های دوستی": friend_requests_menu, "📜 تاریخچه چت": history_menu,
+            "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question,
+            "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board,
+            "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub,
+            "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint,
+            "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start,
+            "⏳ پیام محوشونده": disappearing_menu, "💎 موجودی": diamonds_menu,
+            "🛑 قطع گفتگو": end_chat
+        }
         if value == "🌐 RAMUREgram":
-            await update.effective_message.reply_text("🌐 RAMUREgram\nارتباط، گفتگو و سرگرمی در یک فضا.", reply_markup=RAMUREGRAM_MENU); return
-        if value == "🛑 قطع مکالمه":
-            await end_chat(update, context); return
+            context.user_data["current_section"] = "gram"
+            context.user_data["skip_relay"] = True
+            await update.effective_message.reply_text(
+                "🌐 RAMUREgram\\n\\nفضایی برای آشنایی، گفت‌وگو و سرگرمی. از گزینه‌های این بخش برای پیدا کردن افراد، ارتباط گرفتن و استفاده از قابلیت‌های اجتماعی استفاده کن.",
+                reply_markup=RAMUREGRAM_MENU
+            )
+            await update.effective_message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+            return
         if value == "💌 پیام ناشناس":
-            await mylink(update, context); return
-        if value == "💬 دایرکت":
-            await direct_inbox_menu(update, context); return
+            context.user_data["current_section"] = "anonymous"
+            context.user_data["skip_relay"] = True
+            await mylink(update, context)
+            await update.effective_message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+            return
         if value == "🎫 پشتیبانی":
-            await support_menu(update, context); return
-        if value == "ℹ️ توضیحات":
-            await bot_description(update, context); return
+            context.user_data["current_section"] = "support"
+            context.user_data["skip_relay"] = True
+            await support_menu(update, context)
+            await update.effective_message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+            return
         if value in menu:
+            sections = {
+                "👤 پروفایل من": "profile", "⚙️ تنظیمات": "settings",
+                "💎 موجودی": "diamonds", "🔎 پیدا کردن آدم‌ها": "gram",
+                "🆔 جستجوی آیدی": "gram", "💌 درخواست‌های چت": "gram",
+                "📥 صندوق پیام": "anonymous", "🔗 لینک ناشناس من": "anonymous",
+                "👥 دوستان": "gram", "💚 درخواست‌های دوستی": "gram",
+                "📜 تاریخچه چت": "gram", "🎲 چت تصادفی": "gram",
+                "❓ سؤال روز": "gram", "💡 شروع مکالمه": "gram",
+                "🖤 رازخانه": "gram", "📝 دیوار اجتماعی": "gram",
+                "🎭 بازی‌ها": "gram", "🏆 امتیازها": "gram",
+                "🕵️ ردپا": "profile", "💞 سازگاری": "gram",
+                "🕰 نامه آینده": "gram", "⏳ پیام محوشونده": "gram"
+            }
+            context.user_data["current_section"] = sections.get(value, "general")
             context.user_data["skip_relay"] = True
             await menu[value](update, context)
+            await update.effective_message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+            return
+        if value == "🛑 قطع مکالمه":
+            context.user_data["skip_relay"] = True
+            await end_chat(update, context)
             return
     p = await db()
     if state in ("diamond_amount_ton", "diamond_amount_rial"):
@@ -1194,6 +1235,17 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q=update.callback_query; await q.answer()
     tg=q.from_user.id; data=q.data
     await ensure_user(tg)
+    if data == "home":
+        context.user_data["current_section"] = "general"
+    elif data in ("discover", "lookup", "directinbox", "requests", "friends", "friendrequests", "history", "random", "daily", "starter", "socialhub", "confession", "gameshub", "compat", "leaderboard", "footprint", "disappear", "capsule"):
+        context.user_data["current_section"] = "gram"
+    elif data in ("mylink",):
+        context.user_data["current_section"] = "anonymous"
+    elif data in ("settings", "privacy", "togglehidden", "blocked", "clear_location", "verifyme", "deleteconfirm"):
+        context.user_data["current_section"] = "settings"
+    elif data in ("diamonds", "diamond_add", "diamond_referral", "diamond_transfer"):
+        context.user_data["current_section"] = "diamonds"
+    await q.message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
     p=await db()
     if data == "diamonds":
         await diamonds_menu(update, context)
