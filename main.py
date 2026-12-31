@@ -1197,7 +1197,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["skip_relay"] = True
         await end_chat(update, context)
         return
-    if (state in CONTACT_BLOCK_STATES or state.startswith("social_") or state.startswith("reply_inbox:") or state.startswith("capsule_write:")) and contains_external_contact(value):
+    if tg != OWNER_ID and (state in CONTACT_BLOCK_STATES or state.startswith("social_") or state.startswith("reply_inbox:") or state.startswith("capsule_write:")) and contains_external_contact(value):
         context.user_data["skip_relay"] = True
         await update.message.reply_text("🚫 ارسال آیدی، نام کاربری تلگرام، شماره تماس یا لینک در این بخش مجاز نیست. متن رو بدون اطلاعات تماس بفرست.")
         return
@@ -2657,10 +2657,10 @@ async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("UPDATE chats SET active=false WHERE id=$1",chat["id"])
         await message.reply_text("این گفتگو در دسترس نیست.")
         return
-    if message.text and contains_external_contact(message.text):
+    if tg != OWNER_ID and message.text and contains_external_contact(message.text):
         await message.reply_text("🚫 ارسال آیدی، نام کاربری تلگرام، شماره تماس یا لینک در چت مجاز نیست.")
         return
-    if message.caption and contains_external_contact(message.caption):
+    if tg != OWNER_ID and message.caption and contains_external_contact(message.caption):
         await message.reply_text("🚫 ارسال آیدی، نام کاربری تلگرام، شماره تماس یا لینک در چت مجاز نیست.")
         return
     now_ts=datetime.now(timezone.utc).timestamp()
@@ -2798,7 +2798,7 @@ async def whisper_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
     body = match.group(1).strip()
     target_id = int(match.group(2))
     sender_id = int(query.from_user.id)
-    if not body or len(body) > 500 or contains_external_contact(body):
+    if not body or len(body) > 500 or (sender_id != OWNER_ID and contains_external_contact(body)):
         await query.answer([], cache_time=1, is_personal=True)
         return
     if sender_id == target_id:
