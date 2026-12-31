@@ -128,14 +128,6 @@ CREATE TABLE IF NOT EXISTS daily_missions (
  reward INT NOT NULL DEFAULT 0, claimed TINYINT(1) DEFAULT 0, PRIMARY KEY(user_id,mission_day,mission_key),
  FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
-CREATE TABLE IF NOT EXISTS pending_diamond_actions (
- id BIGINT AUTO_INCREMENT PRIMARY KEY, action_type VARCHAR(16) NOT NULL, sender BIGINT NOT NULL,
- receiver BIGINT NOT NULL, body TEXT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending',
- reference_key VARCHAR(120) NOT NULL UNIQUE, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- INDEX pending_diamond_sender_idx(sender,status),
- FOREIGN KEY(sender) REFERENCES users(tg_id) ON DELETE CASCADE,
- FOREIGN KEY(receiver) REFERENCES users(tg_id) ON DELETE CASCADE
-) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS diamond_transactions (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, amount BIGINT NOT NULL,
  kind VARCHAR(40) NOT NULL, reference_key VARCHAR(120) NOT NULL UNIQUE, note VARCHAR(500) DEFAULT '',
@@ -171,6 +163,14 @@ CREATE TABLE IF NOT EXISTS diamond_topups (
  receipt_file_id TEXT NOT NULL, receipt_type VARCHAR(12) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending',
  admin_id BIGINT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, reviewed_at DATETIME NULL,
  INDEX diamond_topups_status_idx(status,created_at), FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS vip_orders (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, public_id VARCHAR(16), plan_code VARCHAR(12) NOT NULL,
+ months INT NOT NULL, amount_rial BIGINT NOT NULL, amount_stars INT NOT NULL, amount_ton DECIMAL(20,8) NOT NULL,
+ method VARCHAR(10) NOT NULL, payload VARCHAR(128) NULL UNIQUE, receipt_file_id TEXT NULL, receipt_type VARCHAR(12) NULL,
+ status VARCHAR(16) NOT NULL DEFAULT 'pending', telegram_charge_id VARCHAR(255) NULL UNIQUE,
+ admin_id BIGINT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, paid_at DATETIME NULL, reviewed_at DATETIME NULL,
+ INDEX vip_orders_status_idx(status,created_at), FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 """
 
@@ -268,102 +268,1626 @@ class MariaPool:
         return await self._query(query, args, "exec")
 
 
-async def charge_one_diamond(user_id, reference_key, note):
+async def db():
+    global pool
+    if pool is None:
+        raw = await asyncmy.create_pool(
+            host=MYSQL_HOST, port=MYSQL_PORT, user=MYSQL_USER,
+            password=MYSQL_PASSWORD, db=MYSQL_DATABASE,
+            minsize=1, maxsize=5, autocommit=True,
+            connect_timeout=15, charset="utf8mb4"
+        )
+        pool = MariaPool(raw)
+        async with raw.acquire() as conn:
+            async with conn.cursor() as cur:
+                for statement in [x.strip() for x in SCHEMA.split(";") if x.strip()]:
+                    await cur.execute(statement)
+                for migration in [
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS public_id VARCHAR(16) NULL UNIQUE",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS latitude DOUBLE NULL",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS longitude DOUBLE NULL",
+                    "ALTER TABLE inbox ADD COLUMN IF NOT EXISTS kind VARCHAR(20) DEFAULT 'anonymous'",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS verified TINYINT(1) DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS status_text VARCHAR(120) DEFAULT ''",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS points INT NOT NULL DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_scope VARCHAR(16) DEFAULT 'public'",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS personality VARCHAR(80) DEFAULT ''",
+                    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS disappear_seconds INT NOT NULL DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS diamonds BIGINT NOT NULL DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_token VARCHAR(32) NULL UNIQUE",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS vip_until DATETIME NULL"
+                ]:
+                    await cur.execute(migration)
+    return pool
+
+async def get_user(tg):
     p = await db()
-    async with p.acquire() as conn:
+    return await p.fetchrow("SELECT * FROM users WHERE tg_id=$1", tg)
+
+
+
+def rial_price(diamonds):
+    if diamonds < 30:
+        raise ValueError("حداقل خرید ۳۰ الماس است.")
+    return 420000 + (diamonds - 30) * 14000
+
+
+def ton_price(diamonds):
+    from decimal import Decimal
+    if diamonds < 30:
+        raise ValueError("حداقل خرید ۳۰ الماس است.")
+    return Decimal(diamonds) / Decimal(160)
+
+
+def fmt_ton(value):
+    return format(value.normalize(), "f")
+
+
+VIP_PLANS = {
+    "m1": {"title": "۱ ماهه", "months": 1, "rial": 1990000, "stars": 47, "ton": "0.97"},
+    "m3": {"title": "۳ ماهه", "months": 3, "rial": 5390000, "stars": 127, "ton": "2.62"},
+    "m6": {"title": "۶ ماهه", "months": 6, "rial": 9590000, "stars": 225, "ton": "4.66"},
+    "m10": {"title": "۱۰ ماهه", "months": 10, "rial": 13930000, "stars": 327, "ton": "6.78"},
+    "y1": {"title": "۱ ساله", "months": 12, "rial": 15520000, "stars": 364, "ton": "7.55"},
+}
+
+
+def vip_until_text(value):
+    if not value:
+        return "فعال نیست"
+    if isinstance(value, str):
+        return value
+    return value.strftime("%Y/%m/%d %H:%M")
+
+
+async def vip_menu(update, context):
+    tg = update.effective_user.id
+    p = await db()
+    row = await p.fetchrow("SELECT vip_until FROM users WHERE tg_id=$1", tg)
+    active = bool(row and row.get("vip_until") and row["vip_until"] > datetime.now())
+    status = "فعال تا: " + vip_until_text(row["vip_until"]) if active else "وضعیت: غیرفعال"
+    rows = [[("💎 ۱ ماهه", "vipplan:m1"), ("💎 ۳ ماهه", "vipplan:m3")],
+            [("💎 ۶ ماهه", "vipplan:m6"), ("💎 ۱۰ ماهه", "vipplan:m10")],
+            [("👑 ۱ ساله", "vipplan:y1")],
+            [("↩️ بازگشت به موجودی", "diamonds")]]
+    await update.effective_message.reply_text(
+        "👑 RAMURE VIP\\n\\n" + status +
+        "\\n\\nبا خرید VIP در مدت اعتبار اشتراک، تمام امکانات الماسی رامور بدون کسر الماس در دسترس تو قرار می‌گیره.\\n\\nمدت‌های اشتراک رو انتخاب کن:",
+        reply_markup=kb(rows)
+    )
+
+
+async def create_vip_order(tg, plan_code, method):
+    if plan_code not in VIP_PLANS or method not in ("rial", "ton", "stars"):
+        raise ValueError("پلن یا روش پرداخت نامعتبر است.")
+    plan = VIP_PLANS[plan_code]
+    payload = "ramure-vip-" + secrets.token_urlsafe(24) if method == "stars" else None
+    p = await db()
+    order = await p.fetchrow(
+        "INSERT INTO vip_orders(user_id,public_id,plan_code,months,amount_rial,amount_stars,amount_ton,method,payload) "
+        "SELECT tg_id,public_id,$2,$3,$4,$5,$6,$7,$8 FROM users WHERE tg_id=$1 RETURNING id",
+        tg, plan_code, plan["months"], plan["rial"], plan["stars"], plan["ton"], method, payload
+    )
+    if not order:
+        raise ValueError("حساب کاربر پیدا نشد.")
+    return order["id"], payload
+
+
+async def save_vip_receipt(update, context, receipt_file_id, receipt_type):
+    tg = update.effective_user.id
+    u = await get_user(tg)
+    if not u or not (u.get("state") or "").startswith("vip_receipt:"):
+        return False
+    try:
+        order_id = int(u["state"].split(":", 1)[1])
+    except (ValueError, IndexError):
+        await update.effective_message.reply_text("شناسه سفارش VIP معتبر نیست؛ دوباره از بخش اشتراک اقدام کن.")
+        return True
+    p = await db()
+    order = await p.fetchrow("SELECT * FROM vip_orders WHERE id=$1 AND user_id=$2 AND status='pending'", order_id, tg)
+    if not order:
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        await update.effective_message.reply_text("این سفارش VIP پیدا نشد یا قبلاً بررسی شده.", reply_markup=HOME)
+        return True
+    await p.execute("UPDATE vip_orders SET receipt_file_id=$2,receipt_type=$3 WHERE id=$1", order_id, receipt_file_id, receipt_type)
+    await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+    plan = VIP_PLANS[order["plan_code"]]
+    amount = format(int(order["amount_rial"]), ",") + " ریال" if order["method"] == "rial" else str(order["amount_ton"]) + " TON"
+    caption = ("👑 سفارش RAMURE VIP #"+str(order_id)+"\\nکاربر: "+str(tg)+"\\nشناسه: @"+str(order["public_id"] or "—")+
+               "\\nپلن: "+plan["title"]+"\\nمبلغ: "+amount+"\\nوضعیت: در انتظار تأیید رسید")
+    markup = kb([[("✅ تأیید و فعال‌سازی VIP", "vipapprove:"+str(order_id)), ("❌ رد", "vipreject:"+str(order_id))]])
+    if OWNER_ID:
+        if receipt_type == "photo":
+            await context.bot.send_photo(OWNER_ID, receipt_file_id, caption=caption, reply_markup=markup)
+        else:
+            await context.bot.send_document(OWNER_ID, receipt_file_id, caption=caption, reply_markup=markup)
+    await update.effective_message.reply_text("رسید پرداخت VIP ثبت شد. بعد از بررسی مالک، اشتراکت فعال می‌شه.", reply_markup=HOME)
+    return True
+
+
+async def review_vip_order(order_id, admin_id, approve):
+    if not OWNER_ID or admin_id != OWNER_ID:
+        return None
+    p = await db()
+    async with p.raw.acquire() as conn:
         await conn.begin()
         try:
             async with conn.cursor(DictCursor) as cur:
-                await cur.execute("SELECT diamonds FROM users WHERE tg_id=%s FOR UPDATE", (user_id,))
-                user = await cur.fetchone()
-                if not user or int(user["diamonds"] or 0) < 1:
+                await cur.execute("SELECT * FROM vip_orders WHERE id=%s FOR UPDATE", (order_id,))
+                order = await cur.fetchone()
+                if not order or order["status"] != "pending" or not order["receipt_file_id"]:
                     await conn.rollback()
-                    return False, False
-                await cur.execute("SELECT id FROM diamond_transactions WHERE reference_key=%s FOR UPDATE", (reference_key,))
-                if await cur.fetchone():
-                    await conn.commit()
-                    return True, True
-                await cur.execute("UPDATE users SET diamonds=diamonds-1 WHERE tg_id=%s AND diamonds>=1", (user_id,))
+                    return None
+                status = "approved" if approve else "rejected"
+                await cur.execute("UPDATE vip_orders SET status=%s,admin_id=%s,reviewed_at=NOW() WHERE id=%s AND status='pending'", (status, admin_id, order_id))
                 if cur.rowcount != 1:
                     await conn.rollback()
-                    return False, False
-                await cur.execute("INSERT INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,-1,'ramuregram',%s,%s)", (user_id, reference_key, note))
+                    return None
+                if approve:
+                    await cur.execute("UPDATE users SET vip_until=DATE_ADD(GREATEST(COALESCE(vip_until,NOW()),NOW()), INTERVAL %s MONTH) WHERE tg_id=%s", (order["months"], order["user_id"]))
             await conn.commit()
-            return True, False
+            return order
         except Exception:
             await conn.rollback()
             raise
 
 
-async def create_diamond_action(action_type, sender, receiver, body=""):
-    p = await db()
-    ref = secrets.token_urlsafe(18)
-    row = await p.fetchrow("INSERT INTO pending_diamond_actions(action_type,sender,receiver,body,reference_key) VALUES($1,$2,$3,$4,$5) RETURNING id", action_type, sender, receiver, body, ref)
-    return row["id"]
-
-
-async def deliver_paid_action(context, action):
-    p = await db()
-    sender = await get_user(action["sender"])
-    if action["action_type"] == "dm":
-        item = await p.fetchrow("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct') RETURNING id", action["receiver"], action["sender"], action["body"] or "")
-        await context.bot.send_message(action["receiver"], f"✉️ دایرکت جدید از @{esc(sender['public_id'])}:\n\n{esc(action['body'] or '')}", parse_mode=ParseMode.HTML, reply_markup=kb([[("↩️ پاسخ", "replyin:"+str(item["id"]))]]))
-        await context.bot.send_message(action["sender"], "پیامت با موفقیت ارسال شد؛ یک الماس مصرف شد.", reply_markup=HOME)
-    else:
-        ref = "request:" + secrets.token_urlsafe(18)
-        charged, _ = await charge_one_diamond(other, ref, "هزینه دریافت درخواست چت در RAMUREgram")
-        if charged:
-            await deliver_paid_action(context, {"action_type":"request","sender":tg,"receiver":other,"body":""})
+async def handle_pre_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.pre_checkout_query
+    try:
+        p = await db()
+        vip_order = await p.fetchrow("SELECT user_id,amount_stars,status FROM vip_orders WHERE payload=$1", query.invoice_payload)
+        if vip_order:
+            valid_vip = (int(vip_order["user_id"]) == int(query.from_user.id)
+                         and vip_order["status"] == "pending" and query.currency == "XTR"
+                         and int(query.total_amount) == int(vip_order["amount_stars"]))
+            await query.answer(ok=valid_vip, error_message=None if valid_vip else "فاکتور VIP معتبر نیست؛ دوباره از بخش اشتراک اقدام کن.")
+            return
+        order = await p.fetchrow(
+            "SELECT user_id,amount_diamonds,amount_stars,status FROM telegram_star_topups WHERE payload=$1",
+            query.invoice_payload
+        )
+        valid = (
+            order and int(order["user_id"]) == int(query.from_user.id)
+            and order["status"] == "pending" and query.currency == "XTR"
+            and int(query.total_amount) == int(order["amount_stars"])
+            and int(order["amount_diamonds"]) >= 30
+            and int(order["amount_stars"]) == int(order["amount_diamonds"])
+        )
+        if valid:
+            await query.answer(ok=True)
         else:
-            aid = await create_diamond_action("request", tg, other, "")
-            await q.message.reply_text("این کاربر الماس کافی نداره. برای فرستادن درخواست چت می‌تونی ۱ الماس از موجودی خودت پرداخت کنی.", reply_markup=kb([[("💎 پرداخت ۱ الماس و ارسال","diamondpay:"+str(aid)),("لغو","diamondcancel:"+str(aid))]]))
-    elif data.startswith("diamondpay:"):
-        try:
-            aid = int(data.split(":",1)[1])
-        except ValueError:
-            await q.answer("درخواست نامعتبره.", show_alert=True); return
-        async with p.acquire() as conn:
+            await query.answer(ok=False, error_message="این فاکتور معتبر یا قابل پرداخت نیست. دوباره از بخش موجودی اقدام کن.")
+    except Exception:
+        log.exception("Stars pre-checkout validation failed")
+        await query.answer(ok=False, error_message="فعلاً امکان بررسی پرداخت وجود نداره؛ کمی بعد دوباره تلاش کن.")
+
+
+async def handle_successful_star_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    payment = message.successful_payment
+    tg = update.effective_user.id
+    if payment.currency != "XTR":
+        await message.reply_text("پرداخت با ارز نامعتبر دریافت شد؛ با پشتیبانی تماس بگیر.")
+        return
+    p = await db()
+    vip_order = await p.fetchrow("SELECT * FROM vip_orders WHERE payload=$1", payment.invoice_payload)
+    if vip_order:
+        async with p.raw.acquire() as conn:
             await conn.begin()
             try:
                 async with conn.cursor(DictCursor) as cur:
-                    await cur.execute("SELECT * FROM pending_diamond_actions WHERE id=%s AND sender=%s AND status='pending' FOR UPDATE", (aid,tg))
-                    action = await cur.fetchone()
-                    if not action:
+                    await cur.execute("SELECT * FROM vip_orders WHERE payload=%s FOR UPDATE", (payment.invoice_payload,))
+                    order = await cur.fetchone()
+                    if not order or int(order["user_id"]) != int(tg):
                         await conn.rollback()
-                        await q.answer("این درخواست منقضی یا قبلاً پردازش شده.", show_alert=True); return
-                    await cur.execute("SELECT diamonds FROM users WHERE tg_id=%s FOR UPDATE", (tg,))
-                    payer = await cur.fetchone()
-                    if not payer or int(payer["diamonds"] or 0) < 1:
+                        await message.reply_text("فاکتور VIP پیدا نشد یا متعلق به این حساب نیست؛ با پشتیبانی تماس بگیر.")
+                        return
+                    if order["status"] == "paid":
+                        await conn.commit()
+                        await message.reply_text("این اشتراک قبلاً ثبت شده؛ مدت آن دوباره اضافه نمی‌شود.")
+                        return
+                    if order["status"] != "pending" or int(order["amount_stars"]) != int(payment.total_amount):
                         await conn.rollback()
-                        await q.answer("موجودی الماس کافی نیست.", show_alert=True); return
-                    await cur.execute("UPDATE users SET diamonds=diamonds-1 WHERE tg_id=%s AND diamonds>=1", (tg,))
-                    if cur.rowcount != 1:
-                        await conn.rollback()
-                        await q.answer("موجودی الماس کافی نیست.", show_alert=True); return
-                    await cur.execute("INSERT INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,-1,'ramuregram',%s,%s)", (tg, action["reference_key"], "پرداخت فرستنده برای "+("دایرکت" if action["action_type"]=="dm" else "درخواست چت")))
-                    await cur.execute("UPDATE pending_diamond_actions SET status='paid' WHERE id=%s AND status='pending'", (aid,))
+                        await message.reply_text("مبلغ پرداخت با سفارش VIP مطابقت ندارد؛ با پشتیبانی تماس بگیر.")
+                        return
+                    await cur.execute("UPDATE users SET vip_until=DATE_ADD(GREATEST(COALESCE(vip_until,NOW()),NOW()), INTERVAL %s MONTH) WHERE tg_id=%s", (order["months"], tg))
+                    await cur.execute("UPDATE vip_orders SET status='paid',telegram_charge_id=%s,paid_at=NOW() WHERE id=%s AND status='pending'", (payment.telegram_payment_charge_id, order["id"]))
                 await conn.commit()
             except Exception:
                 await conn.rollback()
-                raise
-        await q.answer("یک الماس پرداخت شد.")
-        await q.edit_message_text("پرداخت انجام شد؛ در حال ارسال...")
+                log.exception("VIP Stars payment fulfillment failed for user %s", tg)
+                await message.reply_text("پرداخت دریافت شد، اما فعال‌سازی VIP با خطا روبه‌رو شد؛ رسید پرداخت محفوظ است و با پشتیبانی تماس بگیر.")
+                return
+        await message.reply_text("👑 اشتراک RAMURE VIP با موفقیت فعال شد.\\nتمام امکانات الماسی تا پایان اعتبار اشتراک بدون کسر الماس در دسترس توست.", reply_markup=HOME)
+        return
+    async with p.raw.acquire() as conn:
+        await conn.begin()
         try:
-            await deliver_paid_action(context, action)
+            async with conn.cursor(DictCursor) as cur:
+                await cur.execute(
+                    "SELECT * FROM telegram_star_topups WHERE payload=%s FOR UPDATE",
+                    (payment.invoice_payload,)
+                )
+                order = await cur.fetchone()
+                if not order or int(order["user_id"]) != int(tg):
+                    await conn.rollback()
+                    await message.reply_text("فاکتور پیدا نشد یا متعلق به این حساب نیست؛ با پشتیبانی تماس بگیر.")
+                    return
+                if order["status"] == "paid":
+                    await conn.commit()
+                    await message.reply_text("این پرداخت قبلاً ثبت شده؛ موجودی دوباره شارژ نمی‌شه.")
+                    return
+                if (order["status"] != "pending"
+                    or int(order["amount_stars"]) != int(payment.total_amount)
+                    or int(order["amount_diamonds"]) != int(payment.total_amount)):
+                    await conn.rollback()
+                    await message.reply_text("اطلاعات پرداخت با سفارش مطابقت نداره؛ با پشتیبانی تماس بگیر.")
+                    return
+                charge_id = payment.telegram_payment_charge_id
+                await cur.execute(
+                    "INSERT IGNORE INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,%s,'topup_stars',%s,%s)",
+                    (tg, order["amount_diamonds"], "stars:"+charge_id, "شارژ با Telegram Stars")
+                )
+                if cur.rowcount == 1:
+                    await cur.execute(
+                        "UPDATE users SET diamonds=diamonds+%s WHERE tg_id=%s",
+                        (order["amount_diamonds"], tg)
+                    )
+                await cur.execute(
+                    "UPDATE telegram_star_topups SET status='paid',telegram_charge_id=%s,paid_at=NOW() WHERE id=%s AND status='pending'",
+                    (charge_id, order["id"])
+                )
+            await conn.commit()
+            await message.reply_text(
+                "✅ پرداخت استارز با موفقیت ثبت شد.\n"
+                +str(order["amount_diamonds"])+" الماس به موجودی‌ات اضافه شد.",
+                reply_markup=HOME
+            )
         except Exception:
-            log.exception("Paid RAMUREgram action delivery failed: %s", aid)
-            await context.bot.send_message(tg, "پرداخت ثبت شد، اما ارسال با خطا روبه‌رو شد. لطفاً با پشتیبانی تماس بگیر.")
-    elif data.startswith("diamondcancel:"):
+            await conn.rollback()
+            log.exception("Stars payment fulfillment failed for user %s", tg)
+            await message.reply_text("پرداخت دریافت شد، اما ثبت شارژ با خطا روبه‌رو شد. رسید پرداختت محفوظ است؛ با پشتیبانی تماس بگیر.")
+
+
+async def add_diamonds(tg, amount, kind, reference_key, note=""):
+    if amount <= 0:
+        raise ValueError("مقدار الماس باید مثبت باشد.")
+    p = await db()
+    async with p.raw.acquire() as conn:
+        await conn.begin()
         try:
-            aid = int(data.split(":",1)[1])
-        except ValueError:
-            await q.answer("درخواست نامعتبره.", show_alert=True); return
-        changed = await p.execute("UPDATE pending_diamond_actions SET status='cancelled' WHERE id=$1 AND sender=$2 AND status='pending'", aid, tg)
-        if changed:
-            await q.answer("لغو شد.")
-            await q.edit_message_text("ارسال لغو شد؛ الماسی کسر نشد.")
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "INSERT IGNORE INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,%s,%s,%s,%s)",
+                    (tg, amount, kind, reference_key, note[:500])
+                )
+                inserted = cur.rowcount == 1
+                if inserted:
+                    await cur.execute("UPDATE users SET diamonds=diamonds+%s WHERE tg_id=%s", (amount, tg))
+            await conn.commit()
+            return inserted
+        except Exception:
+            await conn.rollback()
+            raise
+
+
+async def apply_referral(new_user_id, referral_token):
+    if not referral_token:
+        return False
+    p = await db()
+    async with p.raw.acquire() as conn:
+        await conn.begin()
+        try:
+            async with conn.cursor(DictCursor) as cur:
+                await cur.execute("SELECT tg_id FROM users WHERE referral_token=%s LIMIT 1", (referral_token,))
+                ref = await cur.fetchone()
+                if not ref or int(ref["tg_id"]) == int(new_user_id):
+                    await conn.rollback()
+                    return False
+                referrer_id = int(ref["tg_id"])
+                await cur.execute(
+                    "INSERT IGNORE INTO diamond_referrals(referrer_id,referred_id) VALUES(%s,%s)",
+                    (referrer_id, new_user_id)
+                )
+                if cur.rowcount != 1:
+                    await conn.rollback()
+                    return False
+                for uid, suffix in ((referrer_id, "referrer"), (new_user_id, "referred")):
+                    await cur.execute(
+                        "INSERT IGNORE INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,1,'referral',%s,'پاداش دعوت دوست')",
+                        (uid, "referral:"+str(new_user_id)+":"+suffix)
+                    )
+                    if cur.rowcount == 1:
+                        await cur.execute("UPDATE users SET diamonds=diamonds+1 WHERE tg_id=%s", (uid,))
+            await conn.commit()
+            return True
+        except Exception:
+            await conn.rollback()
+            raise
+
+
+async def review_diamond_topup(order_id, admin_id, approve):
+    if not OWNER_ID or admin_id != OWNER_ID:
+        return None
+    p = await db()
+    async with p.raw.acquire() as conn:
+        await conn.begin()
+        try:
+            async with conn.cursor(DictCursor) as cur:
+                await cur.execute("SELECT * FROM diamond_topups WHERE id=%s FOR UPDATE", (order_id,))
+                order = await cur.fetchone()
+                if not order or order["status"] != "pending":
+                    await conn.rollback()
+                    return None
+                status = "approved" if approve else "rejected"
+                await cur.execute(
+                    "UPDATE diamond_topups SET status=%s,admin_id=%s,reviewed_at=NOW() WHERE id=%s AND status='pending'",
+                    (status, admin_id, order_id)
+                )
+                if cur.rowcount != 1:
+                    await conn.rollback()
+                    return None
+                if approve:
+                    await cur.execute(
+                        "INSERT IGNORE INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,%s,'topup',%s,%s)",
+                        (order["user_id"], order["amount_diamonds"], "topup:"+str(order_id), "شارژ از طریق "+order["method"])
+                    )
+                    if cur.rowcount == 1:
+                        await cur.execute("UPDATE users SET diamonds=diamonds+%s WHERE tg_id=%s",
+                                          (order["amount_diamonds"], order["user_id"]))
+            await conn.commit()
+            return order
+        except Exception:
+            await conn.rollback()
+            raise
+
+
+async def diamonds_menu(update, context):
+    tg = update.effective_user.id
+    p = await db()
+    user = await p.fetchrow("SELECT diamonds,vip_until FROM users WHERE tg_id=$1", tg)
+    balance = int((user or {}).get("diamonds") or 0)
+    vip_active = bool(user and user.get("vip_until") and user["vip_until"] > datetime.now())
+    vip_status = "\\n👑 VIP: فعال تا " + vip_until_text(user["vip_until"]) if vip_active else "\\n👑 VIP: غیرفعال"
+    rows = [[("➕ افزایش موجودی", "diamond_add"), ("👥 دعوت از دوستان", "diamond_referral")],
+            [("👑 خرید اشتراک VIP", "vip")]]
+    if OWNER_ID and tg == OWNER_ID:
+        rows.append([("💎 انتقال موجودی", "diamond_transfer")])
+    rows.append([("🏠 منوی اصلی", "home")])
+    await update.effective_message.reply_text("💎 موجودی الماس تو: "+str(balance)+vip_status,
+                                               reply_markup=kb(rows))
+
+
+async def diamond_add_menu(update, context):
+    await update.effective_message.reply_text(
+        "➕ افزایش موجودی\n\nروش پرداخت رو انتخاب کن. مبلغ بر اساس تعداد الماس محاسبه می‌شه و بعد از پرداخت، رسید برای بررسی ارسال می‌شه.",
+        reply_markup=kb([[("💠 پرداخت با TON", "topup:ton")],
+                         [("💳 پرداخت ریالی", "topup:rial")],
+                         [("⭐ پرداخت با استارز", "topup:stars")],
+                         [("↩️ بازگشت به کیف الماس", "diamonds")],
+                         [("🏠 منوی اصلی", "home")]])
+    )
+
+
+async def diamond_referral_menu(update, context):
+    tg = update.effective_user.id
+    p = await db()
+    token = await p.fetchval("SELECT referral_token FROM users WHERE tg_id=$1", tg)
+    link = "https://t.me/"+BOT_USERNAME+"?start=ref_"+str(token)
+    await update.effective_message.reply_text(
+        "👥 لینک دعوت اختصاصی تو:\n"+link+
+        "\n\nبا ورود عضو جدید از لینک تو، هر دو ۱ الماس هدیه می‌گیرید. دعوت خودت یا حسابی که قبلاً عضو بوده پاداش ندارد.",
+        reply_markup=kb([[("💎 بازگشت به موجودی", "diamonds")]])
+    )
+
+
+async def save_topup_receipt(update, context, receipt_file_id, receipt_type):
+    tg = update.effective_user.id
+    u = await get_user(tg)
+    if not u or not (u.get("state") or "").startswith("diamond_receipt:"):
+        return False
+    try:
+        _, method, amount_s = u["state"].split(":", 2)
+        amount = int(amount_s)
+    except Exception:
+        await update.effective_message.reply_text("اطلاعات درخواست ناقصه؛ دوباره از بخش موجودی شروع کن.")
+        return True
+    if amount < 30 or method not in ("ton", "rial"):
+        await update.effective_message.reply_text("درخواست معتبر نیست؛ دوباره از بخش موجودی شروع کن.")
+        return True
+    rial = rial_price(amount) if method == "rial" else None
+    ton = ton_price(amount) if method == "ton" else None
+    p = await db()
+    order = await p.fetchrow(
+        "INSERT INTO diamond_topups(user_id,public_id,method,amount_diamonds,amount_ton,amount_rial,receipt_file_id,receipt_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+        tg, u.get("public_id"), method, amount, ton, rial, receipt_file_id, receipt_type
+    )
+    await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+    expected = format(rial, ",")+" ریال" if method == "rial" else fmt_ton(ton)+" TON"
+    await update.effective_message.reply_text(
+        "رسیدت ثبت شد.\nدرخواست #"+str(order["id"])+
+        "\nتعداد: "+str(amount)+" الماس\nمبلغ مورد انتظار: "+expected+
+        "\nبعد از بررسی مالک نتیجه اعلام می‌شه.",
+        reply_markup=HOME
+    )
+    caption = (
+        "💎 درخواست شارژ الماس #"+str(order["id"])+"\n"+
+        "روش: "+("ریالی" if method == "rial" else "TON")+"\n"+
+        "کاربر عددی: "+str(tg)+"\nشناسه RAMURE: @"+str(u.get("public_id") or "—")+
+        "\nتعداد: "+str(amount)+" الماس\nمبلغ محاسبه‌شده: "+expected+
+        "\nوضعیت: در انتظار بررسی رسید"
+    )
+    if OWNER_ID:
+        markup = kb([[("✅ تأیید و شارژ", "topupapprove:"+str(order["id"])),
+                      ("❌ رد", "topupreject:"+str(order["id"]))]])
+        if receipt_type == "photo":
+            await context.bot.send_photo(OWNER_ID, receipt_file_id, caption=caption, reply_markup=markup)
         else:
-            await q.answer("این درخواست قبلاً پردازش شده.", show_alert=True)
+            await context.bot.send_document(OWNER_ID, receipt_file_id, caption=caption, reply_markup=markup)
+    return True
+
+
+async def ensure_user(tg):
+    p = await db()
+    created = await p.execute("INSERT INTO users(tg_id,link_token,referral_token) VALUES($1,$2,$3) ON CONFLICT(tg_id) DO NOTHING",
+                    tg, secrets.token_urlsafe(9), secrets.token_urlsafe(12))
+    await p.execute("UPDATE users SET online_at=now(), public_id=COALESCE(public_id,$2), referral_token=COALESCE(referral_token,$3) WHERE tg_id=$1", tg, "HR"+secrets.token_hex(5).upper(), secrets.token_urlsafe(12))
+    await add_diamonds(tg, 20, "welcome", "welcome:"+str(tg), "هدیه یک‌باره ورود")
+    return bool(created)
+
+async def send_home(update, text="🌙 به RAMURE خوش اومدی.\n\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\n\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\n\nآماده‌ای؟ 🖤"):
+    target = update.effective_message
+    await target.reply_text(text, reply_markup=HOME)
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    tg = update.effective_user.id
+    is_new_user = await ensure_user(tg)
+    await deliver_capsules(tg, context)
+    # Notify only configured owner/admin accounts whenever someone starts the bot.
+    if tg not in ADMIN_IDS and ADMIN_IDS:
+        person = update.effective_user
+        uname = f"@{person.username}" if person.username else "ندارد"
+        display = " ".join(x for x in [person.first_name, person.last_name] if x) or "بدون نام"
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(admin_id, f"🟢 کاربر جدید/فعال ربات را استارت کرد.\nنام تلگرامی: {esc(display)}\nآیدی عددی: <code>{tg}</code>\nیوزرنیم: {esc(uname)}", parse_mode=ParseMode.HTML)
+            except Exception:
+                log.warning("Could not notify admin %s about /start", admin_id)
+    if context.args:
+        token = context.args[0]
+        if token.startswith("ref_") and is_new_user:
+            await apply_referral(tg, token[4:])
+        p = await db()
+        owner = await p.fetchrow("SELECT tg_id,alias FROM users WHERE link_token=$1 AND hidden=false", token)
+        if owner and owner["tg_id"] != tg:
+            blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, owner["tg_id"])
+            if blocked:
+                await update.message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.")
+                return
+            await p.execute("UPDATE users SET state='anon_message',state_data=$2 WHERE tg_id=$1", tg, str(owner["tg_id"]))
+            await update.message.reply_text("پیامت رو بنویس؛ هویت تلگرامی تو برای صاحب لینک نمایش داده نمی‌شه.")
+            return
+    u = await get_user(tg)
+    if not u["alias"]:
+        await update.message.reply_text("🌙 به RAMURE خوش اومدی.\n\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\n\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\n\nبرای شروع، یه اسم مستعار انتخاب کن. 🖤")
+        p = await db()
+        await p.execute("UPDATE users SET state='set_alias' WHERE tg_id=$1", tg)
+        return
+    await send_home(update)
+
+async def profile_text(tg):
+    u = await get_user(tg)
+    if not u or not u["alias"]:
+        return "هنوز پروفایلت کامل نیست."
+    return (f"👤 <b>{esc(u['alias'])}</b> | @{esc(u['public_id'] or '—')}\n"
+            f"🎂 سن: {u['age'] or 'ثبت نشده'}\n"
+            f"📍 شهر: {esc(u['city'] or 'ثبت نشده')}\n"
+            f"📝 درباره من: {esc(u['bio'] or '—')}\n"
+            f"✨ علایق: {esc(u['interests'] or '—')}\n"
+            f"👥 جنسیت: {esc(u['gender'] or 'نمایش داده نمی‌شود')}\n"
+            f"✨ وضعیت: {esc(u.get('status_text') or '—')}\n"
+            f"🎭 شخصیت: {esc(u.get('personality') or 'هنوز انجام ندادی')}\n"
+            f"🏅 امتیاز: {u.get('points') or 0}\n"
+            f"🏅 نشان: {'☑️ تأییدشده' if u.get('verified') else '🌱 عضو RAMURE'}")
+async def resolve_user_ref(value):
+    """Resolve a public RAMURE ID; numeric IDs remain supported for old buttons."""
+    value = str(value or "").strip()
+    if value.isdigit():
+        return await get_user(int(value))
+    if not re.fullmatch(r"(?i)HR[A-Z0-9]{4,14}", value):
+        return None
+    p = await db()
+    return await p.fetchrow("SELECT * FROM users WHERE UPPER(public_id)=UPPER($1)", value)
+
+
+async def send_profile_card(bot, chat_id, viewer_id, person):
+    if not person or not person.get("alias"):
+        await bot.send_message(chat_id, "این آیدی پیدا نشد یا پروفایل در دسترس نیست.")
+        return
+    target = person["tg_id"]
+    p = await db()
+    blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", viewer_id, target)
+    friends = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friends WHERE (user1=$1 AND user2=$2) OR (user1=$2 AND user2=$1))", viewer_id, target)
+    if target == viewer_id or person["hidden"] or blocked or (person.get("profile_scope") == "friends" and not friends):
+        await bot.send_message(chat_id, "این پروفایل در دسترس نیست.")
+        return
+    await p.execute("INSERT INTO profile_views(viewer,viewed) VALUES($1,$2)", viewer_id, target)
+    likes = await p.fetchval("SELECT COUNT(*) FROM likes WHERE liked=$1", target)
+    caption = await profile_text(target) + f"\n❤️ لایک‌ها: {likes}"
+    public_id = person.get("public_id") or ""
+    markup = kb([
+        [("✉️ دایرکت", f"dm:{public_id}"), ("❤️ لایک", f"like:{public_id}")],
+        [("💚 افزودن به دوستان", f"friendadd:{public_id}"), ("💬 درخواست چت", f"request:{public_id}")],
+        [("🚩 گزارش", f"report:{public_id}"), ("🚫 بلاک", f"block:{public_id}")]
+    ])
+    if person.get("photo_id"):
+        await bot.send_photo(chat_id=chat_id, photo=person["photo_id"], caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+    else:
+        await bot.send_message(chat_id=chat_id, text=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+
+
+async def lookup_profile(update, context):
+    tg = update.effective_user.id
+    await set_state(tg, "profile_lookup")
+    await update.effective_message.reply_text("آیدی عمومی کاربر رو وارد کن؛ مثلاً HR12AB34.", reply_markup=ReplyKeyboardRemove())
+
+
+def esc(s):
+    from html import escape
+    return escape(str(s or ""))
+
+async def profile(update, context):
+    u = await get_user(update.effective_user.id)
+    if not u or not u["alias"]:
+        await update.effective_message.reply_text("اول با /start پروفایلت رو بساز.")
+        return
+    caption = await profile_text(update.effective_user.id)
+    markup = kb([[("✏️ ویرایش پروفایل","editprofile")],[("🏠 منو","home")]])
+    if u.get("photo_id"):
+        await context.bot.send_photo(chat_id=update.effective_chat.id, photo=u["photo_id"],
+            caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+    else:
+        await update.effective_message.reply_text(caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+
+async def set_state(tg, state, data=""):
+    p = await db()
+    await p.execute("UPDATE users SET state=$2,state_data=$3 WHERE tg_id=$1", tg, state, data)
+
+async def reset_section_state(tg):
+    p = await db()
+    await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+
+
+async def section_description(update, context):
+    section = context.user_data.get("current_section", "general")
+    descriptions = {
+        "anonymous": "💌 اینجا لینک اختصاصی خودت رو می‌گیری و با دیگران به اشتراک می‌ذاری. هرکس از طریق لینک وارد بشه می‌تونه بدون نمایش نام و آیدی تلگرامش برات پیام بنویسه. پیام‌های دریافتی رو از صندوق پیام بخون و در صورت تمایل پاسخ بده.",
+        "gram": "🌐 RAMUREgram مرکز کشف آدم‌ها، ارتباط و سرگرمیه. از «پیدا کردن آدم‌ها» می‌تونی کاربران آنلاین، افراد نزدیک، دخترها یا پسرها و همشهری‌هات رو پیدا کنی و فهرست پیشنهادها رو ببینی. با جست‌وجوی شناسه عمومی هم مستقیم به پروفایل یک نفر می‌رسی؛ بعد می‌تونی دایرکت بدی، درخواست چت یا دوستی بفرستی و ارتباط‌هات رو مدیریت کنی. صندوق پیام، درخواست‌ها، دوستان و تاریخچه چت همیشه در دسترستن. سؤال روز و پیشنهاد شروع مکالمه، چت تصادفی، دیوار اجتماعی، رازخانه، بازی‌ها، آزمون شخصیت، سنجش سازگاری، امتیازها و ردپای بازدید پروفایل هم بخش‌های دیگه این فضا هستن. در گفت‌وگوها امکان پیام محوشونده و نوشتن نامه برای آینده هم وجود داره.",
+        "profile": "👤 اینجا اطلاعاتی رو که دیگران برای شناختنت می‌بینن مدیریت می‌کنی. مشخصات و علایقت رو کامل کن، متن معرفی و تصویرت رو تغییر بده و فقط اطلاعاتی رو نگه دار که با نمایش اون‌ها راحتی.",
+        "settings": "⚙️ از این قسمت میزان دیده‌شدن و حریم خصوصی حسابت رو کنترل کن. می‌تونی نمایش پروفایل رو خاموش یا روشن کنی، دسترسی دیگران رو محدود کنی، موقعیت ذخیره‌شده رو پاک کنی، درخواست بررسی بدی و حساب‌ها یا دسترسی‌های ناخواسته رو مدیریت کنی.",
+        "support": "🎫 اگر مشکلی داری، سؤالی برات پیش اومده یا پیشنهادی داری، پیام خودت رو به‌صورت تیکت بفرست. پاسخ مدیر و وضعیت پیگیری رو از همین قسمت می‌تونی ببینی.",
+        "diamonds": "💎 موجودی، تعداد الماس‌های حسابته. از این بخش می‌تونی موجودی رو ببینی، با دعوت عضو جدید پاداش بگیری یا برای افزایش موجودی روش پرداخت رو انتخاب کنی. همچنین با خرید اشتراک RAMURE VIP برای ۱، ۳، ۶، ۱۰ یا ۱۲ ماه، در تمام مدت اشتراک از همه قابلیت‌های الماسی رامور بدون کسر الماس استفاده می‌کنی. پرداخت VIP با ریال، Telegram Stars یا TON انجام می‌شه؛ پرداخت ریالی و TON پس از ارسال رسید و تأیید مالک فعال می‌شه و پرداخت Stars پس از تأیید تلگرام به‌صورت خودکار فعال می‌شه.",
+    }
+    description = descriptions.get(section)
+    if not description:
+        return
+    await update.effective_message.reply_text(description, reply_markup=SECTION_HOME)
+
+
+async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    tg = update.effective_user.id
+    await ensure_user(tg)
+    await deliver_capsules(tg, context)
+    u = await get_user(tg)
+    state = u["state"]
+    context.user_data["skip_relay"] = bool(state)
+    value = (update.message.text or "").strip()
+    if not value:
+        return
+    section_by_button = {
+        "💌 پیام ناشناس": "anonymous", "🌐 RAMUREgram": "gram",
+        "👤 پروفایل من": "profile", "⚙️ تنظیمات": "settings",
+        "🎫 پشتیبانی": "support", "💎 موجودی": "diamonds",
+        "🔎 پیدا کردن آدم‌ها": "gram"
+    }
+    if value in section_by_button:
+        context.user_data["current_section"] = section_by_button[value]
+    if value == "🏠 منوی اصلی":
+        await reset_section_state(tg)
+        context.user_data["current_section"] = "general"
+        context.user_data["skip_relay"] = True
+        await send_home(update)
+        return
+    if value == "ℹ️ توضیحات":
+        context.user_data["skip_relay"] = True
+        await section_description(update, context)
+        return
+    if not state:
+        menu = {
+            "👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover,
+            "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu,
+            "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink,
+            "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu,
+            "💚 درخواست‌های دوستی": friend_requests_menu, "📜 تاریخچه چت": history_menu,
+            "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question,
+            "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board,
+            "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub,
+            "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint,
+            "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start,
+            "⏳ پیام محوشونده": disappearing_menu, "💎 موجودی": diamonds_menu,
+            "🛑 قطع گفتگو": end_chat
+        }
+        if value == "🌐 RAMUREgram":
+            context.user_data["current_section"] = "gram"
+            context.user_data["skip_relay"] = True
+            await update.effective_message.reply_text(
+                "🌐 RAMUREgram\\n\\nفضایی برای آشنایی، گفت‌وگو و سرگرمی. از گزینه‌های این بخش برای پیدا کردن افراد، ارتباط گرفتن و استفاده از قابلیت‌های اجتماعی استفاده کن.",
+                reply_markup=RAMUREGRAM_MENU
+            )
+            await update.effective_message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+            return
+        if value == "💌 پیام ناشناس":
+            context.user_data["current_section"] = "anonymous"
+            context.user_data["skip_relay"] = True
+            await mylink(update, context)
+            await update.effective_message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+            return
+        if value == "🎫 پشتیبانی":
+            context.user_data["current_section"] = "support"
+            context.user_data["skip_relay"] = True
+            await support_menu(update, context)
+            await update.effective_message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+            return
+        if value in menu:
+            sections = {
+                "👤 پروفایل من": "profile", "⚙️ تنظیمات": "settings",
+                "💎 موجودی": "diamonds", "🔎 پیدا کردن آدم‌ها": "gram",
+                "🆔 جستجوی آیدی": "gram", "💌 درخواست‌های چت": "gram",
+                "📥 صندوق پیام": "anonymous", "🔗 لینک ناشناس من": "anonymous",
+                "👥 دوستان": "gram", "💚 درخواست‌های دوستی": "gram",
+                "📜 تاریخچه چت": "gram", "🎲 چت تصادفی": "gram",
+                "❓ سؤال روز": "gram", "💡 شروع مکالمه": "gram",
+                "🖤 رازخانه": "gram", "📝 دیوار اجتماعی": "gram",
+                "🎭 بازی‌ها": "gram", "🏆 امتیازها": "gram",
+                "🕵️ ردپا": "profile", "💞 سازگاری": "gram",
+                "🕰 نامه آینده": "gram", "⏳ پیام محوشونده": "gram"
+            }
+            context.user_data["current_section"] = sections.get(value, "general")
+            context.user_data["skip_relay"] = True
+            await menu[value](update, context)
+            await update.effective_message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+            return
+        if value == "🛑 قطع مکالمه":
+            context.user_data["skip_relay"] = True
+            await end_chat(update, context)
+            return
+    p = await db()
+    if state == "diamond_amount_stars":
+        if not value.isdigit() or int(value) < 30:
+            await update.message.reply_text("تعداد باید عدد صحیح و حداقل ۳۰ الماس باشه.")
+            return
+        amount = int(value)
+        payload = "ramure-stars-"+secrets.token_urlsafe(24)
+        await p.execute(
+            "INSERT INTO telegram_star_topups(user_id,payload,amount_diamonds,amount_stars) VALUES($1,$2,$3,$4)",
+            tg, payload, amount, amount
+        )
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        try:
+            await context.bot.send_invoice(
+                chat_id=tg,
+                title="شارژ الماس RAMURE",
+                description=str(amount)+" الماس برای موجودی RAMURE",
+                payload=payload,
+                provider_token="",
+                currency="XTR",
+                prices=[LabeledPrice(label=str(amount)+" الماس", amount=amount)]
+            )
+        except Exception:
+            log.exception("Could not create Telegram Stars invoice for user %s", tg)
+            await p.execute("UPDATE telegram_star_topups SET status='failed' WHERE payload=$1 AND status='pending'", payload)
+            await update.message.reply_text("ساخت فاکتور استارز ناموفق بود؛ کمی بعد دوباره تلاش کن.", reply_markup=HOME)
+    elif state in ("diamond_amount_ton", "diamond_amount_rial"):
+        if not value.isdigit() or int(value) < 30 :
+            await update.message.reply_text("تعداد باید عدد صحیح و حداقل ۳۰ الماس باشه.")
+            return
+        amount = int(value)
+        method = "ton" if state.endswith("_ton") else "rial"
+        await p.execute("UPDATE users SET state=$2,state_data='' WHERE tg_id=$1", tg, "diamond_receipt:"+method+":"+str(amount))
+        expected = format(rial_price(amount), ",")+" ریال" if method == "rial" else fmt_ton(ton_price(amount))+" TON"
+        if method == "rial":
+            destination = "شماره کارت: "+(RIAL_CARD_NUMBER or "در تنظیمات هاست ثبت نشده")+"\nبه نام: "+(RIAL_CARD_HOLDER or "—")
+        else:
+            destination = "آدرس کیف پول TON:\n"+(TON_WALLET_ADDRESS or "در تنظیمات هاست ثبت نشده")
+        await update.message.reply_text(
+            "💎 تعداد: "+str(amount)+" الماس\nمبلغ دقیق: "+expected+"\n\n"+destination+
+            "\n\nبعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.",
+            reply_markup=ReplyKeyboardRemove()
+        )
+    elif state == "owner_transfer_public":
+        if tg != OWNER_ID:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("دسترسی مالک لازم است.", reply_markup=HOME)
+            return
+        target = await resolve_user_ref(value)
+        if not target:
+            await update.message.reply_text("شناسه عمومی معتبر مثل HR12AB34 رو وارد کن.")
+            return
+        await p.execute("UPDATE users SET state='owner_transfer_amount',state_data=$2 WHERE tg_id=$1", tg, str(target["tg_id"]))
+        await update.message.reply_text("کاربر @"+str(target.get("public_id") or "—")+" انتخاب شد. تعداد الماس رو وارد کن.")
+    elif state == "owner_transfer_amount":
+        if tg != OWNER_ID:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("دسترسی مالک لازم است.", reply_markup=HOME)
+            return
+        if not value.isdigit() or int(value) < 1 :
+            await update.message.reply_text("تعداد باید عدد صحیح و بیشتر از صفر باشه.")
+            return
+        target_id = int(u["state_data"])
+        amount = int(value)
+        await add_diamonds(target_id, amount, "owner_transfer", "owner:"+str(tg)+":"+secrets.token_hex(8), "انتقال مستقیم توسط مالک")
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        target = await get_user(target_id)
+        balance = await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", target_id)
+        await update.message.reply_text(str(amount)+" الماس برای @"+str(target.get("public_id") or "—")+" ثبت شد. موجودی فعلی: "+str(balance), reply_markup=HOME)
+        try:
+            await context.bot.send_message(target_id, "💎 "+str(amount)+" الماس از طرف مالک به حسابت اضافه شد.")
+        except Exception:
+            pass
+    elif state == "set_alias":
+        if len(value) > 30:
+            await update.message.reply_text("اسم مستعار حداکثر ۳۰ کاراکتر باشه.")
+            return
+        await p.execute("UPDATE users SET alias=$2,state='set_age' WHERE tg_id=$1", tg, value)
+        await update.message.reply_text("چند سالته؟ از دکمه‌های پایین انتخاب کن (۱ تا ۹۹).", reply_markup=AGE_KB)
+    elif state == "set_age":
+        if not value.isdigit() or not 1 <= int(value) <= 99:
+            await update.message.reply_text("سن رو با دکمه‌های ۱ تا ۹۹ انتخاب کن.", reply_markup=AGE_KB)
+            return
+        await p.execute("UPDATE users SET age=$2,state='set_city' WHERE tg_id=$1", tg, int(value))
+        await update.message.reply_text("اسم شهرت رو بنویس؛ اگر نمی‌خوای ثبت کنی، «رد» رو بفرست.", reply_markup=ReplyKeyboardRemove())
+    elif state in ("set_city", "set_city_name"):
+        if value == "رد":
+            await p.execute("UPDATE users SET city='',state='set_gender',state_data='' WHERE tg_id=$1", tg)
+        else:
+            await p.execute("UPDATE users SET city=$2,state='set_gender',state_data='' WHERE tg_id=$1", tg, value[:255])
+        await update.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
+    elif state == "set_gender":
+        if value not in ("👩", "👨"):
+            await update.message.reply_text("یکی از دو گزینه 👩 یا 👨 رو انتخاب کن.", reply_markup=GENDER_KB)
+            return
+        await p.execute("UPDATE users SET gender=$2,state='set_location' WHERE tg_id=$1", tg, value)
+        await update.message.reply_text("برای پیدا کردن افراد نزدیک، موقعیتت رو بفرست. موقعیت دقیق به دیگران نمایش داده نمی‌شه؛ می‌تونی رد کنی.", reply_markup=LOC_KB)
+    elif state == "set_location":
+        if value == "رد":
+            await p.execute("UPDATE users SET state='set_bio' WHERE tg_id=$1", tg)
+            await update.message.reply_text("یه بیوی کوتاه بنویس یا «رد» بفرست.")
+        else:
+            await update.message.reply_text("از دکمه «📍 ارسال موقعیت» استفاده کن یا «رد» رو بزن.", reply_markup=LOC_KB)
+    elif state == "set_bio":
+        await p.execute("UPDATE users SET bio=$2,state='set_interests' WHERE tg_id=$1", tg, "" if value=="رد" else value[:250])
+        await update.message.reply_text("علایقت رو با کاما جدا کن یا «رد» بفرست.")
+    elif state == "set_interests":
+        await p.execute("UPDATE users SET interests=$2,state='set_photo' WHERE tg_id=$1", tg, "" if value=="رد" else value[:200])
+        await update.message.reply_text("اگه دوست داری عکس پروفایلت رو بفرست 📷\nبرای رد کردن این مرحله، «رد» رو بفرست.")
+    elif state == "set_photo":
+        if value in ("رد", "رد کردن", "بعداً"):
+            await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("پروفایلت ساخته شد 🌙", reply_markup=HOME)
+        else:
+            await update.message.reply_text("لطفاً عکس بفرست یا برای رد کردن، «رد» رو بنویس.")
+    elif state == "edit_alias":
+        await p.execute("UPDATE users SET alias=$2,state='' WHERE tg_id=$1", tg, value[:30])
+        await update.message.reply_text("اسم مستعارت تغییر کرد.", reply_markup=HOME)
+    elif state == "edit_location":
+        if value == "رد":
+            await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("موقعیت بدون تغییر موند.", reply_markup=HOME)
+        else:
+            await update.message.reply_text("موقعیت رو با دکمه ارسال موقعیت بفرست یا «رد» کن.", reply_markup=LOC_KB)
+    elif state == "edit_gender":
+        if value not in ("👩", "👨"):
+            await update.message.reply_text("یکی از گزینه‌های 👩 یا 👨 رو انتخاب کن.", reply_markup=GENDER_KB)
+            return
+        await p.execute("UPDATE users SET gender=$2,state='' WHERE tg_id=$1", tg, value)
+        await update.message.reply_text("جنسیت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state in ("edit_city", "edit_city_province", "edit_city_name"):
+        if value == "رد":
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("شهر بدون تغییر موند.", reply_markup=HOME)
+        else:
+            await p.execute("UPDATE users SET city=$2,state='',state_data='' WHERE tg_id=$1", tg, value[:255])
+            await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state == "profile_lookup":
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        person = await resolve_user_ref(value)
+        if not person or person["tg_id"] == tg:
+            await update.message.reply_text("آیدی پیدا نشد. شناسه عمومی مثل HR12AB34 رو وارد کن.", reply_markup=HOME)
+        else:
+            await send_profile_card(context.bot, update.effective_chat.id, tg, person)
+    elif state == "direct_message":
+        target = int(u["state_data"])
+        blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, target)
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        if blocked:
+            await update.message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.", reply_markup=HOME)
+        else:
+            direct_item = await p.fetchrow("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct') RETURNING id", target, tg, value[:3000])
+            sender = await get_user(tg)
+            await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد.", reply_markup=HOME)
+            try:
+                await context.bot.send_message(target, f"✉️ دایرکت جدید از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
+                    reply_markup=kb([[("↩️ پاسخ", "replyin:"+str(direct_item["id"]))]]))
+            except Exception:
+                log.warning("Could not deliver direct message to %s", target)
+    elif state == "edit_status":
+        await p.execute("UPDATE users SET status_text=$2,state='' WHERE tg_id=$1",tg,value[:120])
+        await update.message.reply_text("وضعیتت به‌روزرسانی شد.",reply_markup=HOME)
+    elif state == "edit_bio":
+        await p.execute("UPDATE users SET bio=$2,state='' WHERE tg_id=$1", tg, value[:250])
+        await update.message.reply_text("بیوت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state.startswith("capsule_write:"):
+        days=max(1,min(365,int(state.split(":",1)[1])))
+        await p.execute("INSERT INTO time_capsules(user_id,body,deliver_at) VALUES($1,$2,DATE_ADD(NOW(), INTERVAL $3 DAY))",tg,value[:2000],days)
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
+        await update.message.reply_text(f"نامه‌ات ثبت شد و حدود {days} روز دیگه، وقتی به RAMURE برگردی بهت تحویل داده می‌شه. 🕰",reply_markup=HOME)
+    elif state == "compat_target":
+        target=await p.fetchrow("SELECT * FROM users WHERE UPPER(public_id)=UPPER($1) AND alias IS NOT NULL AND hidden=0",value[:16])
+        await p.execute("UPDATE users SET state='' WHERE tg_id=$1",tg)
+        if target and await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,target["tg_id"]): target=None
+        if not target or target["tg_id"]==tg:
+            await update.message.reply_text("شناسه پیدا نشد؛ شناسه عمومی مثل HR12AB34 رو وارد کن.",reply_markup=HOME)
+        else:
+            me=await get_user(tg)
+            mine={x.strip().casefold() for x in (me.get("interests") or "").split(",") if x.strip()}
+            theirs={x.strip().casefold() for x in (target.get("interests") or "").split(",") if x.strip()}
+            shared=sorted(mine & theirs)
+            score=min(90,30+min(50,len(shared)*15)+(20 if me.get("city") and me.get("city")==target.get("city") else 0))
+            await update.message.reply_text(f"💞 سازگاری با {esc(target['alias'])}: {score}%\nعلایق مشترک: {esc(', '.join(shared) if shared else 'هنوز مورد مشترکی ثبت نشده')}\nاین فقط یک بازی سرگرمی بر اساس اطلاعات پروفایله.",parse_mode=ParseMode.HTML,reply_markup=HOME)
+    elif state.startswith("social_"):
+        category=state[7:]
+        if category not in ("confession","quote","music","room:film","room:music","room:psychology","room:free"):
+            await p.execute("UPDATE users SET state='' WHERE tg_id=$1",tg)
+            await update.message.reply_text("این بخش معتبر نیست.",reply_markup=HOME)
+        else:
+            await p.execute("INSERT INTO social_posts(author,category,body) VALUES($1,$2,$3)",tg,category,value[:1000])
+            await p.execute("UPDATE users SET points=points+2,state='' WHERE tg_id=$1",tg)
+            await update.message.reply_text("منتشر شد! ۲ امتیاز گرفتی. ✨",reply_markup=HOME)
+    elif state == "daily_answer":
+        await p.execute("INSERT INTO daily_answers(user_id,question_day,answer) VALUES($1,CURDATE(),$2) ON DUPLICATE KEY UPDATE answer=VALUES(answer)", tg, value[:700])
+        await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
+        chat = await p.fetchrow("SELECT * FROM chats WHERE active=true AND (user1=$1 OR user2=$1) ORDER BY id DESC LIMIT 1", tg)
+        await update.message.reply_text("جوابت برای سؤال امروز ثبت شد 🌙", reply_markup=HOME)
+        if chat:
+            other = chat["user2"] if chat["user1"] == tg else chat["user1"]
+            try: await context.bot.send_message(other, f"❓ جواب ناشناس هم‌صحبتت به سؤال امروز:\n{esc(value[:700])}", parse_mode=ParseMode.HTML)
+            except Exception: pass
+    elif state == "edit_interests":
+        await p.execute("UPDATE users SET interests=$2,state='' WHERE tg_id=$1", tg, value[:200])
+        await update.message.reply_text("علایقت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state == "anon_message":
+        owner = int(u["state_data"])
+        blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, owner)
+        if blocked:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("امکان ارسال پیام وجود نداره.", reply_markup=HOME)
+            return
+        rec = await p.fetchrow("INSERT INTO inbox(owner,sender,body) VALUES($1,$2,$3) RETURNING id", owner, tg, value[:3000])
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        await update.message.reply_text("پیامت ناشناس فرستاده شد. 🌙", reply_markup=HOME)
+        owner_u = await get_user(owner)
+        try:
+            await context.bot.send_message(owner, f"💌 پیام ناشناس جدید برای تو:\n\n{esc(value[:3000])}",
+                parse_mode=ParseMode.HTML, reply_markup=kb([[("↩️ پاسخ دادن",f"replyin:{rec['id']}"),("🚫 بلاک فرستنده",f"blockin:{rec['id']}")]]))
+        except Exception:
+            pass
+    elif state.startswith("reply_inbox:"):
+        inbox_id = int(state.split(":")[1])
+        item = await p.fetchrow("SELECT * FROM inbox WHERE id=$1 AND owner=$2", inbox_id, tg)
+        if not item:
+            await update.message.reply_text("این پیام دیگه در دسترس نیست.", reply_markup=HOME)
+        else:
+            await p.execute("UPDATE inbox SET status='replied' WHERE id=$1", inbox_id)
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            if item.get("kind") == "direct":
+                responder = await get_user(tg)
+                await context.bot.send_message(item["sender"], f"✉️ پاسخ از @{esc(responder.get('public_id') or '—')}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
+                await update.message.reply_text("پاسخت در دایرکت ارسال شد.", reply_markup=HOME)
+            else:
+                await context.bot.send_message(item["sender"], f"💌 پاسخ ناشناس:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
+                await update.message.reply_text("پاسخت به‌صورت ناشناس فرستاده شد.", reply_markup=HOME)
+    elif state == "support_new":
+        ticket=await p.fetchrow("INSERT INTO support_tickets(user_id) VALUES($1) RETURNING id",tg)
+        await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3)",ticket["id"],tg,value[:3000])
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
+        me=await get_user(tg)
+        await update.message.reply_text("تیکت پشتیبانی #"+str(ticket["id"])+" ثبت شد؛ پاسخ‌ها در همین بخش می‌مونن.",reply_markup=HOME)
+        for aid in ADMIN_IDS:
+            try:
+                await context.bot.send_message(aid,f"🎫 تیکت جدید #{ticket['id']}\nآیدی عددی: {tg}\nشناسه RAMURE: @{esc(me.get('public_id') or '—')}\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ به تیکت","supportreply:"+str(ticket["id"]))]]))
+            except Exception:
+                log.warning("support notify failed for %s",aid)
+    elif state.startswith("support_admin_reply:"):
+        tid=int(state.split(":")[1])
+        if tg not in ADMIN_IDS:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
+            await update.message.reply_text("دسترسی مدیر لازم است.",reply_markup=HOME); return
+        ticket=await p.fetchrow("SELECT * FROM support_tickets WHERE id=$1",tid)
+        if ticket:
+            await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'admin',$3)",tid,tg,value[:3000])
+            await p.execute("UPDATE support_tickets SET status='answered' WHERE id=$1",tid)
+            await context.bot.send_message(ticket["user_id"],f"🎫 پاسخ پشتیبانی تیکت #{tid}:\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ ادامه تیکت","supportuser:"+str(tid))]]))
+            await update.message.reply_text("پاسخ برای کاربر ارسال شد؛ هویت مدیر نمایش داده نشد.",reply_markup=HOME)
+    elif state.startswith("support_user_reply:"):
+        tid=int(state.split(":")[1])
+        ticket=await p.fetchrow("SELECT * FROM support_tickets WHERE id=$1 AND user_id=$2",tid,tg)
+        if ticket:
+            await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3)",tid,value[:3000])
+            await p.execute("UPDATE support_tickets SET status='open' WHERE id=$1",tid)
+            me=await get_user(tg)
+            for aid in ADMIN_IDS:
+                try:
+                    await context.bot.send_message(aid,f"🎫 پیام جدید تیکت #{tid}\nآیدی عددی: {tg}\nشناسه RAMURE: @{esc(me.get('public_id') or '—')}\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ به تیکت","supportreply:"+str(tid))]]))
+                except Exception:
+                    pass
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
+        await update.message.reply_text("پیامت به پشتیبانی رسید.",reply_markup=HOME)
+    elif state.startswith("report:"):
+        reported = int(state.split(":")[1])
+        await p.execute("INSERT INTO reports(reporter,reported,reason) VALUES($1,$2,$3)", tg, reported, value[:500])
+        await p.execute("UPDATE users SET state='' WHERE tg_id=$1", tg)
+        await update.message.reply_text("گزارشت ثبت شد. ممنون که کمک می‌کنی RAMURE امن بمونه.", reply_markup=HOME)
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_message(admin_id, f"🚩 گزارش جدید\nگزارش‌دهنده: <code>{tg}</code>\nکاربر گزارش‌شده: <code>{reported}</code>\nدلیل: {esc(value[:500])}", parse_mode=ParseMode.HTML)
+            except Exception:
+                log.warning("Could not notify admin %s about report", admin_id)
+    elif state:
+        await update.message.reply_text("از دستور خواسته‌شده پیروی کن یا /start رو بزن.", reply_markup=HOME)
+
+async def on_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["skip_relay"] = True
+    tg = update.effective_user.id
+    await ensure_user(tg)
+    u = await get_user(tg)
+    if not u or u["state"] not in ("set_location", "edit_location"):
+        await update.message.reply_text("برای ثبت موقعیت، از تکمیل یا ویرایش پروفایل اقدام کن.", reply_markup=HOME)
+        return
+    loc = update.message.location
+    p = await db()
+    next_state = "set_bio" if u["state"] == "set_location" else ""
+    await p.execute("UPDATE users SET latitude=$2,longitude=$3,state=$4 WHERE tg_id=$1", tg, loc.latitude, loc.longitude, next_state)
+    await update.message.reply_text("موقعیتت ذخیره شد؛ مختصات دقیق به بقیه نمایش داده نمی‌شه." + (" حالا بیو رو بنویس یا «رد» کن." if next_state else ""), reply_markup=HOME if not next_state else ReplyKeyboardRemove())
+
+async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    tg = update.effective_user.id
+    await ensure_user(tg)
+    u = await get_user(tg)
+    if u and (u.get("state") or "").startswith("vip_receipt:"):
+        context.user_data["skip_relay"] = True
+        await save_vip_receipt(update, context, update.message.photo[-1].file_id, "photo")
+        return
+    if u and (u.get("state") or "").startswith("diamond_receipt:"):
+        context.user_data["skip_relay"] = True
+        await save_topup_receipt(update, context, update.message.photo[-1].file_id, "photo")
+        return
+    if u and u["state"] in ("edit_photo", "set_photo"):
+        context.user_data["skip_relay"] = True
+        p = await db()
+        await p.execute("UPDATE users SET photo_id=$2,state='' WHERE tg_id=$1", tg, update.message.photo[-1].file_id)
+        await update.message.reply_text("عکس پروفایلت ذخیره شد. 🌙", reply_markup=HOME)
+
+async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    tg = update.effective_user.id
+    await ensure_user(tg)
+    u = await get_user(tg)
+    if u and (u.get("state") or "").startswith("vip_receipt:"):
+        context.user_data["skip_relay"] = True
+        await save_vip_receipt(update, context, update.message.document.file_id, "document")
+    elif u and (u.get("state") or "").startswith("diamond_receipt:"):
+        context.user_data["skip_relay"] = True
+        await save_topup_receipt(update, context, update.message.document.file_id, "document")
+    else:
+        return
+
+
+async def discover(update, context):
+    tg = update.effective_user.id
+    p = await db()
+    mode = context.user_data.get("discover_filter", "online")
+    filters = kb([[("🟢 آنلاین‌ها","filter:online"),("📍 نزدیک من","filter:nearby")],
+                  [("👨 پسرها","filter:boy"),("👩 دخترها","filter:girl")],
+                  [("🏙 همشهری‌ها","filter:city")],
+                  [("🏠 منوی اصلی","home")]])
+    await update.effective_message.reply_text("چه افرادی رو می‌خوای ببینی؟ فقط کاربران فعال در ۵ دقیقه اخیر نمایش داده می‌شن.", reply_markup=filters)
+    rows = await p.fetch("""SELECT u.*, (SELECT COUNT(*) FROM likes l WHERE l.liked=u.tg_id) AS likes_count FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
+      AND u.online_at >= NOW() - INTERVAL 5 MINUTE
+      AND (u.profile_scope='public' OR (u.profile_scope='friends' AND EXISTS(SELECT 1 FROM friends f WHERE (f.user1=$1 AND f.user2=u.tg_id) OR (f.user2=$1 AND f.user1=u.tg_id))))
+      AND ($2 <> 'boy' OR LOWER(TRIM(u.gender)) IN ('👨','مرد','پسر','male'))
+      AND ($2 <> 'girl' OR LOWER(TRIM(u.gender)) IN ('👩','زن','دختر','female'))
+      AND ($2 <> 'city' OR u.city=(SELECT city FROM users WHERE tg_id=$1))
+      AND ($2 <> 'nearby' OR (u.latitude IS NOT NULL AND u.longitude IS NOT NULL AND (6371 * ACOS(GREATEST(-1,LEAST(1,COS(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * COS(RADIANS(u.latitude)) * COS(RADIANS(u.longitude) - RADIANS((SELECT longitude FROM users WHERE tg_id=$1))) + SIN(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * SIN(RADIANS(u.latitude))))) <= 50))
+      AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=u.tg_id) OR (b.blocker=u.tg_id AND b.blocked=$1))
+      AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.active=true AND (c.user1=$1 AND c.user2=u.tg_id OR c.user2=$1 AND c.user1=u.tg_id))
+      ORDER BY u.online_at DESC LIMIT 10""", tg, mode)
+    if not rows:
+        await update.effective_message.reply_text("فعلاً کاربر فعالی با این فیلتر پیدا نشد.", reply_markup=kb([[("🏠 منوی اصلی","home")]]))
+        return
+    for u in rows:
+        text = f"👤 <b>{esc(u['alias'])}</b> | @{esc(u['public_id'] or '—')}\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
+        markup = kb([[("@"+u['public_id'],f"view:{u['public_id']}"),("✉️ دایرکت",f"dm:{u['public_id']}")],[("❤️ لایک",f"like:{u['public_id']}"),("💬 درخواست چت",f"request:{u['public_id']}")],[("💚 افزودن به دوستان",f"friendadd:{u['public_id']}")],[("🚩 گزارش",f"report:{u['public_id']}"),("🚫 بلاک",f"block:{u['public_id']}")]])
+        if u["photo_id"]:
+            await context.bot.send_photo(tg, u["photo_id"], caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
+        else:
+            await context.bot.send_message(tg, text, parse_mode=ParseMode.HTML, reply_markup=markup)
+
+async def requests_menu(update, context):
+    tg = update.effective_user.id
+    p = await db()
+    rows = await p.fetch("""SELECT r.id,r.sender,u.alias,u.public_id,u.age,u.city FROM requests r JOIN users u ON u.tg_id=r.sender
+      WHERE r.receiver=$1 AND r.status='pending' ORDER BY r.created_at DESC LIMIT 20""", tg)
+    if not rows:
+        await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=kb([[("🏠 منوی اصلی","home")]])); return
+    for r in rows:
+        await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])} | @{esc(r['public_id'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
+          parse_mode=ParseMode.HTML, reply_markup=kb([[("@"+r['public_id'], "view:"+r['public_id'])],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
+    await update.effective_message.reply_text("پایان فهرست درخواست‌ها.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
+
+async def inbox_menu(update, context):
+    tg=update.effective_user.id; p=await db()
+    rows=await p.fetch("SELECT id,body,status,created_at FROM inbox WHERE owner=$1 AND kind='anonymous' ORDER BY id DESC LIMIT 30",tg)
+    if not rows:
+        await update.effective_message.reply_text("صندوقت خالیه.",reply_markup=kb([[("🏠 منوی اصلی","home")]])); return
+    for r in rows:
+        await update.effective_message.reply_text(f"💌 {esc(r['body'][:700])}\nوضعیت: {r['status']}",parse_mode=ParseMode.HTML,
+            reply_markup=kb([[("پاسخ","replyin:"+str(r['id']))]]))
+    await update.effective_message.reply_text("پایان صندوق پیام.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
+
+async def direct_inbox_menu(update, context):
+    tg=update.effective_user.id; p=await db()
+    rows=await p.fetch("SELECT i.id,i.body,i.status,u.public_id FROM inbox i JOIN users u ON u.tg_id=i.sender WHERE i.owner=$1 AND i.kind='direct' ORDER BY i.id DESC LIMIT 30",tg)
+    if not rows:
+        await update.effective_message.reply_text("دایرکتت خالیه؛ پیام‌های مستقیم اینجا ذخیره می‌شن.",reply_markup=kb([[("↩️ بازگشت به RAMUREgram","ramuregram")],[("🏠 منوی اصلی","home")]])); return
+    for r in rows:
+        await update.effective_message.reply_text(f"✉️ از @{esc(r['public_id'] or '—')}\n{esc(r['body'][:700])}\nوضعیت: {esc(r['status'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ","replyin:"+str(r['id']))]]))
+    await update.effective_message.reply_text("پایان دایرکت‌ها.",reply_markup=kb([[("↩️ بازگشت به RAMUREgram","ramuregram")],[("🏠 منوی اصلی","home")]]))
+
+async def mylink(update, context):
+    tg=update.effective_user.id; u=await get_user(tg)
+    if not u["alias"]:
+        await update.effective_message.reply_text("برای ساخت لینک ناشناس، اول پروفایلت رو از بخش «👤 پروفایل من» کامل کن.", reply_markup=HOME); return
+    link=f"https://t.me/{BOT_USERNAME}?start={u['link_token']}"
+    await update.effective_message.reply_text(
+        "🔗 لینک اختصاصی پیام ناشناس تو\n\n"+link+
+        "\n\nاین لینک رو برای دیگران بفرست. هرکس واردش بشه می‌تونه بدون نمایش نام و آیدی تلگرامش برات پیام بفرسته. "
+        "پاسخ‌هات هم از همین مسیر قابل ارسالن.\n\n🔒 هویت فرستنده برای گیرنده نمایش داده نمی‌شه.",
+        reply_markup=kb([[("🔄 نمایش دوباره لینک","mylink")],[("🏠 منوی اصلی","home")]])
+    )
+
+async def support_menu(update, context):
+    tg=update.effective_user.id; p=await db()
+    rows=await p.fetch("SELECT id,status FROM support_tickets WHERE user_id=$1 ORDER BY id DESC LIMIT 10",tg)
+    buttons=[[("✉️ ارسال تیکت جدید","support_new")]]
+    for r in rows:
+        buttons.append([("تیکت #"+str(r["id"])+" · "+("پاسخ داده شد" if r["status"]=="answered" else "در انتظار پاسخ"),"supportuser:"+str(r["id"]))])
+    buttons.append([("🏠 منوی اصلی","home")])
+    await update.effective_message.reply_text(
+        "🎫 پشتیبانی RAMURE\n\nاز این بخش برای گزارش مشکل، پرسیدن سؤال یا ارسال پیشنهاد استفاده کن. "
+        "برای هر پیام یک تیکت ساخته می‌شه و پاسخ مدیر رو می‌تونی همین‌جا پیگیری کنی.\n\n"
+        "وضعیت تیکت‌ها: «پاسخ داده شد» یعنی مدیر جواب داده؛ «در انتظار پاسخ» یعنی هنوز بررسی نشده.",
+        reply_markup=kb(buttons)
+    )
+
+async def bot_description(update, context):
+    text=(
+        "🌙 راهنمای کامل RAMURE\n"
+        "فضایی برای آشنایی، گفت‌وگو و ارتباط با حفظ حریم خصوصی؛ با یک شناسه عمومی و بدون نیاز به نمایش اطلاعات شخصی.\n\n"
+        "💎 موجودی الماس\nمشاهده موجودی، دریافت هدیه شروع، دعوت دوستان و ثبت درخواست افزایش موجودی از روش‌های TON یا پرداخت ریالی. شارژ پس از بررسی رسید تأیید می‌شود.\n\n"
+        "💌 پیام ناشناس\nلینک اختصاصی خودت را بساز و به اشتراک بگذار. دیگران می‌توانند بدون نمایش هویت تلگرامی‌شان برایت پیام بفرستند.\n\n"
+        "🌐 RAMUREgram\nمرکز ارتباط و سرگرمی: کشف کاربران، جست‌وجوی شناسه، دایرکت، صندوق پیام، درخواست‌های چت و دوستی، فهرست دوستان، تاریخچه، چت تصادفی، سؤال روز، پیشنهاد شروع مکالمه، دیوار اجتماعی، رازخانه، بازی‌ها، سازگاری، ردپا، پیام محوشونده و نامه آینده.\n\n"
+        "👤 پروفایل من\nمشاهده و تکمیل اطلاعات عمومی، ویرایش مشخصات و مدیریت معرفی خودت. فقط اطلاعاتی که برای نمایش انتخاب شده‌اند در دسترس دیگران قرار می‌گیرند.\n\n"
+        "⚙️ تنظیمات\nمدیریت دیده‌شدن پروفایل، سطح حریم خصوصی، موقعیت مکانی، درخواست تأیید، کاربران مسدودشده و حذف حساب.\n\n"
+        "🎫 پشتیبانی\nثبت تیکت، گزارش مشکل و پیگیری پاسخ مدیر.\n\n"
+        "🔒 احترام به حریم خصوصی\nاز انتشار اطلاعات حساس خودداری کن و در صورت مشاهده رفتار نامناسب، کاربر را مسدود یا گزارش کن."
+    )
+    await update.effective_message.reply_text(text,reply_markup=HOME)
+
+async def settings(update, context):
+    await update.effective_message.reply_text(
+      "⚙️ تنظیمات و حریم خصوصی\n\n"
+      "از این قسمت مشخص می‌کنی چه کسانی بتوانند پروفایلت را ببینند و چه اطلاعاتی در RAMURE نمایش داده شود. "
+      "هر زمان خواستی می‌توانی تنظیمات را تغییر بدهی.\n\n"
+      "🙈 مخفی/نمایان کردن پروفایل: پروفایلت را از فهرست کشف کاربران پنهان یا دوباره قابل مشاهده می‌کند.\n"
+      "🔐 سطح نمایش پروفایل: میزان دسترسی دیگران به اطلاعات پروفایلت را مدیریت می‌کند.\n"
+      "📍 پاک کردن موقعیت: موقعیت ذخیره‌شده را حذف می‌کند.\n"
+      "☑️ درخواست تأیید: درخواست بررسی و تأیید پروفایل را ثبت می‌کند.\n"
+      "🚫 کاربران بلاک‌شده: فهرست افرادی را می‌بینی که مسدود کرده‌ای.\n"
+      "🗑 حذف حساب: فرایند حذف حساب را آغاز می‌کند؛ پیش از تأیید نهایی، پیام هشدار را با دقت بخوان.",
+      reply_markup=kb([
+      [("🙈 مخفی/نمایان کردن پروفایل","togglehidden")],
+      [("🔐 سطح نمایش پروفایل","privacy")],
+      [("📍 پاک کردن موقعیت","clear_location"),("☑️ درخواست تأیید","verifyme")],
+      [("🚫 کاربران بلاک‌شده","blocked"),("🗑 حذف حساب","deleteconfirm")],
+      [("🏠 منوی اصلی","home")]]))
+
+async def conversation_starter(update, context):
+    prompts=["اگه می‌تونستی همین الان هرجای دنیا باشی، کجا بودی؟","چه چیزی سریع حالت رو خوب می‌کنه؟","آخرین چیزی که واقعاً ذوقت رو زیاد کرد چی بود؟","آدم‌ها معمولاً چه چیزی رو درباره‌ات اشتباه حدس می‌زنن؟","ترجیح می‌دی شب‌گردی یا صبح زود؟","چه آهنگی این روزها زیاد گوش می‌دی؟"]
+    await update.effective_message.reply_text(
+        "💡 شروع مکالمه\n\nیکی از سؤال‌های زیر می‌تونه شروع یک گفت‌وگوی راحت باشه. "
+        "اگر سؤال به دلت ننشست، «یکی دیگه» رو بزن.\n\n"+secrets.choice(prompts),
+        reply_markup=kb([[("🎲 سؤال بعدی","starter")],[("↩️ بازگشت به RAMUREgram","ramuregram")],[("🏠 منوی اصلی","home")]])
+    )
+
+async def friends_menu(update, context):
+    tg=update.effective_user.id; p=await db()
+    rows=await p.fetch("SELECT u.alias,u.public_id,u.age,u.city FROM friends f JOIN users u ON u.tg_id=IF(f.user1=$1,f.user2,f.user1) WHERE f.user1=$1 OR f.user2=$1 ORDER BY f.created_at DESC LIMIT 50",tg)
+    if not rows:
+        await update.effective_message.reply_text("هنوز دوستی ثبت‌شده‌ای نداری؛ لایک دوطرفه اینجا ذخیره می‌شه.",reply_markup=kb([[("🏠 منوی اصلی","home")]])); return
+    for x in rows:
+        await update.effective_message.reply_text(f"💚 {esc(x['alias'])} | @{esc(x['public_id'])}\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML, reply_markup=kb([[("👤 دیدن پروفایل", f"view:{x['public_id']}")]]))
+    await update.effective_message.reply_text("پایان فهرست دوستان.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
+
+async def friend_requests_menu(update, context):
+    tg = update.effective_user.id
+    p = await db()
+    rows = await p.fetch("""SELECT fr.sender,u.alias,u.public_id,u.age,u.city
+        FROM friend_requests fr JOIN users u ON u.tg_id=fr.sender
+        WHERE fr.receiver=$1 AND fr.status='pending'
+        ORDER BY fr.created_at DESC LIMIT 30""", tg)
+    if not rows:
+        await update.effective_message.reply_text("درخواست دوستی جدیدی نداری.", reply_markup=kb([[("🏠 منوی اصلی","home")]]))
+        return
+    for r in rows:
+        pid = r.get("public_id") or ""
+        await update.effective_message.reply_text(
+            f"💚 درخواست دوستی از {esc(r['alias'])} | @{esc(pid)}\n{r['age'] or '—'} سال | {esc(r['city'] or '—')}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb([[("👤 دیدن پروفایل", f"view:{pid}")],
+                             [("قبول", f"friendaccept:{pid}"), ("رد", f"frienddecline:{pid}")]])
+        )
+    await update.effective_message.reply_text("پایان درخواست‌های دوستی.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
+
+
+async def history_menu(update, context):
+    tg=update.effective_user.id; p=await db()
+    rows=await p.fetch("SELECT m.sender,m.content_type,m.body FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE c.user1=$1 OR c.user2=$1 ORDER BY m.id DESC LIMIT 25",tg)
+    if not rows:
+        await update.effective_message.reply_text("هنوز سابقه‌ای از چت‌هات ثبت نشده.",reply_markup=HOME); return
+    lines=[]
+    for r in reversed(rows):
+        who="تو" if r["sender"]==tg else "طرف مقابل"
+        lines.append(f"{who}: {esc(r['body'] or '['+r['content_type']+']')[:180]}")
+    await update.effective_message.reply_text("📜 <b>آخرین پیام‌های ذخیره‌شده</b>\n\n"+"\n".join(lines),parse_mode=ParseMode.HTML,reply_markup=kb([[("🏠 منوی اصلی","home")]]))
+
+def daily_question_text():
+    prompts=["اگه می‌تونستی یک خاطره رو دوباره زندگی کنی، کدوم بود؟","چه ویژگی‌ای باعث می‌شه به یک نفر اعتماد کنی؟","یک چیز کوچیک که روزت رو می‌سازه چیه؟","ترجیح می‌دی عشق آروم داشته باشی یا هیجان‌انگیز؟","اگه یک روز کاملاً آزاد داشته باشی، چطور می‌گذرونیش؟","چه چیزی رو دوست داری آدم‌ها بیشتر درباره‌ات بدونن؟","بهترین تعریفی که تا حالا شنیدی چی بوده؟"]
+    return prompts[datetime.now(timezone.utc).timetuple().tm_yday % len(prompts)]
+
+async def daily_question(update, context):
+    tg=update.effective_user.id; p=await db(); question=daily_question_text()
+    old=await p.fetchrow("SELECT answer FROM daily_answers WHERE user_id=$1 AND question_day=CURDATE()",tg)
+    if old:
+        await update.effective_message.reply_text(f"❓ سؤال امروز:\n{question}\n\nجواب تو: {esc(old['answer'])}",parse_mode=ParseMode.HTML,reply_markup=HOME); return
+    await set_state(tg,"daily_answer")
+    await update.effective_message.reply_text(f"❓ سؤال امروز:\n{question}\n\nجوابت رو بنویس تا ثبتش کنم؛ اگر چت فعالی داشته باشی، ناشناس برای هم‌صحبتت هم فرستاده می‌شه.",reply_markup=ReplyKeyboardRemove())
+
+async def random_chat(update, context):
+    tg=update.effective_user.id; p=await db()
+    active=await p.fetchrow("SELECT id FROM chats WHERE active=1 AND (user1=$1 OR user2=$1) LIMIT 1",tg)
+    if active:
+        await update.effective_message.reply_text("الان یک گفتگوی فعال داری؛ اول اون رو تموم کن.",reply_markup=HOME); return
+    await p.execute("DELETE FROM random_queue WHERE tg_id=$1",tg)
+    peer=await p.fetchrow("SELECT q.tg_id,u.public_id FROM random_queue q JOIN users u ON u.tg_id=q.tg_id WHERE q.tg_id<>$1 AND u.hidden=0 AND u.alias IS NOT NULL AND u.online_at>=NOW()-INTERVAL 5 MINUTE AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=q.tg_id) OR (b.blocker=q.tg_id AND b.blocked=$1)) ORDER BY q.created_at LIMIT 1",tg)
+    if peer:
+        other=peer["tg_id"]; await p.execute("DELETE FROM random_queue WHERE tg_id IN ($1,$2)",tg,other)
+        await p.execute("INSERT INTO chats(user1,user2) VALUES($1,$2)",tg,other)
+        for uid in (tg,other):
+            other_user = await get_user(other if uid == tg else tg)
+            peer_id = other_user.get("public_id") or "—"
+            try:
+                await context.bot.send_message(
+                    uid,
+                    f"🎲 یک هم‌صحبت پیدا شد! چت شروع شد.\nآیدی عمومی هم‌صحبت: @{esc(peer_id)}\nبرای دیدن پروفایلش از دکمه زیر استفاده کن. برای پایان چت، «🛑 قطع گفتگو» رو بزن.",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=kb([[("👤 دیدن پروفایل هم‌صحبت", f"view:{peer_id}")], [("🏠 منو", "home")]])
+                )
+            except Exception:
+                log.warning("Could not notify random chat participant %s", uid)
+    else:
+        await p.execute("INSERT INTO random_queue(tg_id) VALUES($1) ON DUPLICATE KEY UPDATE created_at=CURRENT_TIMESTAMP",tg)
+        await update.effective_message.reply_text("⏳ وارد صف شدی؛ به محض پیدا شدن یک نفر وصل می‌شی.",reply_markup=kb([[("❌ خروج از صف","random_cancel")]]))
+
+async def admin_panel(update, context):
+    tg=update.effective_user.id
+    if tg not in ADMIN_IDS: return
+    p=await db()
+    users=await p.fetchval("SELECT COUNT(*) FROM users")
+    active=await p.fetchval("SELECT COUNT(*) FROM users WHERE online_at>=NOW()-INTERVAL 5 MINUTE")
+    chats=await p.fetchval("SELECT COUNT(*) FROM chats WHERE active=1")
+    reports=await p.fetchval("SELECT COUNT(*) FROM reports")
+    pending=await p.fetch("SELECT v.id,u.public_id,u.alias FROM verification_requests v JOIN users u ON u.tg_id=v.user_id WHERE v.status='pending' ORDER BY v.id DESC LIMIT 10")
+    buttons = [[("درخواست‌های تأیید","admin_verifications")]]
+    if tg == OWNER_ID:
+        buttons.append([("💎 درخواست‌های شارژ","diamond_topups"),("💎 انتقال موجودی","diamond_transfer")])
+    await update.effective_message.reply_text(f"🛠 پنل مدیریت RAMURE\n👤 کاربران: {users}\n🟢 فعال در ۵ دقیقه اخیر: {active}\n💬 چت‌های فعال: {chats}\n🚩 گزارش‌ها: {reports}",reply_markup=kb(buttons))
+    for v in pending:
+        await update.effective_message.reply_text(f"☑️ {esc(v['alias'])} | @{esc(v['public_id'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("تأیید","verifyok:"+str(v["id"]))]]))
+
+async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q=update.callback_query; await q.answer()
+    tg=q.from_user.id; data=q.data
+    await ensure_user(tg)
+    if data == "home":
+        context.user_data["current_section"] = "general"
+    elif data in ("discover", "lookup", "directinbox", "requests", "friends", "friendrequests", "history", "random", "daily", "starter", "socialhub", "confession", "gameshub", "compat", "leaderboard", "footprint", "disappear", "capsule"):
+        context.user_data["current_section"] = "gram"
+    elif data in ("mylink",):
+        context.user_data["current_section"] = "anonymous"
+    elif data in ("settings", "privacy", "togglehidden", "blocked", "clear_location", "verifyme", "deleteconfirm"):
+        context.user_data["current_section"] = "settings"
+    elif data in ("diamonds", "diamond_add", "diamond_referral", "diamond_transfer", "vip") or data.startswith(("vipplan:", "vipmethod:", "vipapprove:", "vipreject:")):
+        context.user_data["current_section"] = "diamonds"
+    await q.message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+    p=await db()
+    if data == "diamonds":
+        await diamonds_menu(update, context)
+    elif data == "vip":
+        await vip_menu(update, context)
+    elif data.startswith("vipplan:"):
+        plan_code = data.split(":", 1)[1]
+        if plan_code not in VIP_PLANS:
+            await q.answer("پلن اشتراک معتبر نیست.", show_alert=True)
+            return
+        plan = VIP_PLANS[plan_code]
+        await q.message.reply_text("👑 RAMURE VIP · "+plan["title"]+"\\n\\nریالی: "+format(plan["rial"], ",")+" ریال\\nStars: "+str(plan["stars"])+" ⭐\\nTON: "+plan["ton"]+"\\n\\nروش پرداخت رو انتخاب کن:",
+            reply_markup=kb([[("💳 پرداخت ریالی", "vipmethod:"+plan_code+":rial")], [("⭐ پرداخت با Stars", "vipmethod:"+plan_code+":stars")], [("💠 پرداخت با TON", "vipmethod:"+plan_code+":ton")], [("↩️ بازگشت", "vip")]]))
+    elif data.startswith("vipmethod:"):
+        parts = data.split(":")
+        if len(parts) != 3 or parts[1] not in VIP_PLANS or parts[2] not in ("rial", "ton", "stars"):
+            await q.answer("درخواست پرداخت معتبر نیست.", show_alert=True)
+            return
+        plan_code, method = parts[1], parts[2]
+        plan = VIP_PLANS[plan_code]
+        order_id, payload = await create_vip_order(tg, plan_code, method)
+        if method == "stars":
+            try:
+                await context.bot.send_invoice(chat_id=tg, title="اشتراک RAMURE VIP - "+plan["title"], description="دسترسی بدون کسر الماس به تمام امکانات RAMURE برای "+plan["title"], payload=payload, provider_token="", currency="XTR", prices=[LabeledPrice(label="RAMURE VIP "+plan["title"], amount=plan["stars"])])
+            except Exception:
+                log.exception("Could not create VIP Stars invoice for user %s", tg)
+                await p.execute("UPDATE vip_orders SET status='failed' WHERE id=$1 AND status='pending'", order_id)
+                await q.message.reply_text("ساخت فاکتور Stars ناموفق بود؛ کمی بعد دوباره تلاش کن.")
+        else:
+            await set_state(tg, "vip_receipt:"+str(order_id))
+            if method == "rial":
+                amount_text = format(plan["rial"], ",")+" ریال\\nشماره کارت: "+(RIAL_CARD_NUMBER or "در تنظیمات هاست ثبت نشده")+"\\nبه نام: "+(RIAL_CARD_HOLDER or "—")
+            else:
+                amount_text = plan["ton"]+" TON\\nآدرس کیف پول: "+(TON_WALLET_ADDRESS or "در تنظیمات هاست ثبت نشده")
+            await q.message.reply_text("👑 سفارش VIP #"+str(order_id)+" · "+plan["title"]+"\\nمبلغ: "+amount_text+"\\n\\nبعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.", reply_markup=ReplyKeyboardRemove())
+    elif data.startswith("vipapprove:") or data.startswith("vipreject:"):
+        if tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه بررسی پرداخت VIP داره.", show_alert=True)
+            return
+        order_id = int(data.split(":", 1)[1])
+        approve = data.startswith("vipapprove:")
+        order = await review_vip_order(order_id, tg, approve)
+        if not order:
+            await q.message.reply_text("این سفارش قبلاً بررسی شده یا رسید آن ثبت نشده.")
+            return
+        status_text = "اشتراک RAMURE VIP فعال شد." if approve else "رسید پرداخت VIP رد شد و اشتراک فعال نشد."
+        await q.message.reply_text(status_text)
+        try:
+            await context.bot.send_message(order["user_id"], "👑 "+status_text+("\\nتمام امکانات الماسی تا پایان اشتراک بدون کسر الماس در دسترس توست." if approve else ""), reply_markup=HOME)
+        except Exception:
+            log.exception("Could not notify VIP buyer %s", order["user_id"])
+    elif data == "diamond_add":
+        await diamond_add_menu(update, context)
+    elif data == "diamond_referral":
+        await diamond_referral_menu(update, context)
+    elif data == "topup:ton":
+        await set_state(tg, "diamond_amount_ton")
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). مبلغ TON خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
+    elif data == "topup:rial":
+        await set_state(tg, "diamond_amount_rial")
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). مبلغ ریالی خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
+    elif data == "topup:stars":
+        await set_state(tg, "diamond_amount_stars")
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). هر الماس = ۱ استارز؛ فاکتور پرداخت تلگرام برات ارسال می‌شه.", reply_markup=ReplyKeyboardRemove())
+    elif data == "diamond_transfer":
+        if tg != OWNER_ID:
+            await q.message.reply_text("فقط مالک اجازه انتقال موجودی داره.")
+            return
+        await set_state(tg, "owner_transfer_public")
+        await q.message.reply_text("شناسه عمومی کاربر رو وارد کن (مثلاً HR12AB34).", reply_markup=ReplyKeyboardRemove())
+    elif data == "diamond_topups":
+        if tg != OWNER_ID:
+            await q.message.reply_text("فقط مالک اجازه بررسی پرداخت داره.")
+            return
+        rows = await p.fetch("SELECT id,user_id,public_id,method,amount_diamonds,amount_ton,amount_rial FROM diamond_topups WHERE status='pending' ORDER BY id DESC LIMIT 20")
+        if not rows:
+            await q.message.reply_text("درخواست شارژ در انتظار بررسی وجود نداره.")
+        for row in rows:
+            expected = format(row["amount_rial"], ",")+" ریال" if row["method"] == "rial" else fmt_ton(row["amount_ton"])+" TON"
+            await q.message.reply_text(
+                "درخواست #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+
+                "\nشناسه: @"+str(row["public_id"] or "—")+"\nتعداد: "+str(row["amount_diamonds"])+
+                " الماس\nمبلغ محاسبه‌شده: "+expected+
+                "\nرسید در پیام جداگانه‌ای که هنگام ثبت درخواست برای مالک ارسال شده نمایش داده شده.",
+                reply_markup=kb([[("تأیید", "topupapprove:"+str(row["id"])),("رد", "topupreject:"+str(row["id"]))]])
+            )
+    elif data.startswith("topupapprove:") or data.startswith("topupreject:"):
+        if tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه بررسی پرداخت داره.", show_alert=True)
+            return
+        order_id = int(data.split(":")[1])
+        approve = data.startswith("topupapprove:")
+        order = await review_diamond_topup(order_id, tg, approve)
+        if not order:
+            await q.message.reply_text("این درخواست قبلاً بررسی شده یا وجود نداره.")
+            return
+        result_text = "پرداخت تأیید شد و الماس‌ها شارژ شدند." if approve else "درخواست پرداخت رد شد؛ موجودی تغییری نکرد."
+        await q.message.reply_text(result_text)
+        try:
+            await context.bot.send_message(order["user_id"], "💎 درخواست شارژ #"+str(order_id)+": "+result_text)
+        except Exception:
+            pass
+    elif data=="home":
+        await q.message.reply_text("منوی اصلی RAMURE 🌙",reply_markup=HOME)
+    elif data=="ramuregram":
+        await q.message.reply_text("🌐 <b>RAMUREgram</b>\n\nبخش ارتباط و سرگرمی؛ یکی از قابلیت‌ها رو انتخاب کن.",parse_mode=ParseMode.HTML,reply_markup=RAMUREGRAM_MENU)
+    elif data=="profile":
+        caption = await profile_text(tg)
+        markup = kb([[("✏️ ویرایش","editprofile")], [("🏠 منو","home")]])
+        me = await get_user(tg)
+        if me and me.get("photo_id"):
+            await context.bot.send_photo(chat_id=q.message.chat_id, photo=me["photo_id"],
+                caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+        else:
+            await q.message.reply_text(caption,parse_mode=ParseMode.HTML,reply_markup=markup)
+    elif data.startswith("view:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        await send_profile_card(context.bot, q.message.chat_id, tg, person)
+    elif data.startswith("dm:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        target = person["tg_id"] if person else 0
+        if not target:
+            await q.message.reply_text("آیدی این کاربر پیدا نشد."); return
+        if target == tg:
+            await q.message.reply_text("نمی‌تونی به خودت پیام بدی."); return
+        await set_state(tg, "direct_message", str(target))
+        await q.message.reply_text("پیامت رو بنویس؛ آیدی حروفی تو همراه پیام برای گیرنده نمایش داده می‌شه.", reply_markup=ReplyKeyboardRemove())
+    elif data=="friends": await friends_menu(update,context)
+    elif data=="history": await history_menu(update,context)
+    elif data=="random": await random_chat(update,context)
+    elif data=="random_cancel":
+        await p.execute("DELETE FROM random_queue WHERE tg_id=$1",tg)
+        await q.message.reply_text("از صف چت تصادفی خارج شدی.",reply_markup=HOME)
+    elif data=="daily": await daily_question(update,context)
+    elif data=="starter":
+        prompts=["اگه می‌تونستی همین الان هرجای دنیا باشی، کجا بودی؟","چه چیزی سریع حالت رو خوب می‌کنه؟","آخرین چیزی که واقعاً ذوقت رو زیاد کرد چی بود؟","آدم‌ها معمولاً چه چیزی رو درباره‌ات اشتباه حدس می‌زنن؟","ترجیح می‌دی شب‌گردی یا صبح زود؟"]
+        await q.message.reply_text("💬 شروع‌کننده مکالمه:\n"+secrets.choice(prompts),reply_markup=kb([[ ("یکی دیگه 🎲","starter") ]]))
+    elif data=="verifyme":
+        await p.execute("INSERT INTO verification_requests(user_id,status) VALUES($1,'pending') ON DUPLICATE KEY UPDATE created_at=CURRENT_TIMESTAMP",tg)
+        await q.message.reply_text("درخواست نشان تأییدت ثبت شد؛ بعد از بررسی مدیر نتیجه اعلام می‌شه.",reply_markup=HOME)
+        for admin_id in ADMIN_IDS:
+            try: await context.bot.send_message(admin_id,f"🔎 درخواست تأیید از کاربر <code>{tg}</code>",parse_mode=ParseMode.HTML)
+            except Exception: pass
+    elif data.startswith("verifyok:"):
+        if tg not in ADMIN_IDS: await q.answer("دسترسی مدیر لازم است.",show_alert=True); return
+        vid=int(data.split(":")[1]); req=await p.fetchrow("SELECT user_id FROM verification_requests WHERE id=$1 AND status='pending'",vid)
+        if req:
+            await p.execute("UPDATE users SET verified=1 WHERE tg_id=$1",req["user_id"])
+            await p.execute("UPDATE verification_requests SET status='approved' WHERE id=$1",vid)
+            await context.bot.send_message(req["user_id"],"☑️ پروفایلت تأیید شد.")
+            await q.message.reply_text("نشان تأیید فعال شد.")
+    elif data=="adminpanel": await admin_panel(update,context)
+    elif data=="editprofile":
+        await q.message.reply_text("کدوم بخش رو تغییر بدیم؟",reply_markup=kb([[("اسم","edit:alias"),("شهر","edit:city")],[("بیو","edit:bio"),("علایق","edit:interests")],[("جنسیت","edit:gender"),("موقعیت","edit:location")],[("عکس پروفایل","edit:photo"),("وضعیت","edit:status")]]))
+    elif data.startswith("edit:"):
+        field=data.split(":")[1]
+        if field=="status":
+            await set_state(tg,"edit_status"); await q.message.reply_text("وضعیت کوتاهت رو بنویس (حداکثر ۱۲۰ کاراکتر).")
+        elif field=="photo":
+            await set_state(tg,"edit_photo"); await q.message.reply_text("عکس جدیدت رو بفرست.")
+        elif field=="gender":
+            await set_state(tg,"edit_gender"); await q.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
+        elif field=="location":
+            await set_state(tg,"edit_location"); await q.message.reply_text("موقعیتت رو بفرست.", reply_markup=LOC_KB)
+        elif field=="city":
+            await set_state(tg,"edit_city"); await q.message.reply_text("اسم شهر جدیدت رو بنویس؛ برای لغو «رد» رو بفرست.", reply_markup=ReplyKeyboardRemove())
+        else:
+            await set_state(tg,"edit_"+field); await q.message.reply_text("مقدار جدید رو بفرست.")
+    elif data=="lookup":
+        await lookup_profile(update,context)
+    elif data=="discover":
+        context.user_data["discover_filter"] = "online"
+        await discover(update,context)
+    elif data.startswith("filter:"):
+        mode = data.split(":",1)[1]
+        context.user_data["discover_filter"] = mode
+        me = await get_user(tg)
+        if mode == "nearby" and (me["latitude"] is None or me["longitude"] is None):
+            await q.message.reply_text("اول موقعیتت رو از ویرایش پروفایل ثبت کن."); return
+        if mode == "city" and not me["city"]:
+            await q.message.reply_text("اول شهرت رو در پروفایلت ثبت کن."); return
+        await discover(update,context)
+    elif data=="requests":
+        await requests_menu(update,context)
+    elif data=="inbox":
+        await inbox_menu(update,context)
+    elif data=="directinbox":
+        await direct_inbox_menu(update,context)
+    elif data=="confession":
+        await confession_board(update,context)
+    elif data=="support_menu":
+        await support_menu(update,context)
+    elif data=="home":
+        await q.message.reply_text("منوی اصلی RAMURE",reply_markup=HOME)
+    elif data=="support_new":
+        await set_state(tg,"support_new")
+        await q.message.reply_text("پیامت رو برای پشتیبانی بنویس. آیدی عددی و شناسه RAMURE فقط برای مدیران نمایش داده می‌شه.",reply_markup=ReplyKeyboardRemove())
+    elif data.startswith("supportreply:"):
+        if tg not in ADMIN_IDS:
+            await q.answer("دسترسی مدیر لازم است.",show_alert=True); return
+        tid=int(data.split(":")[1])
+        await set_state(tg,"support_admin_reply:"+str(tid))
+        await q.message.reply_text("پاسخ تیکت رو بنویس.")
+    elif data.startswith("supportuser:"):
+        tid=int(data.split(":")[1])
+        ticket=await p.fetchrow("SELECT id FROM support_tickets WHERE id=$1 AND user_id=$2",tid,tg)
+        if ticket:
+            await set_state(tg,"support_user_reply:"+str(tid))
+            await q.message.reply_text("پیامت رو برای ادامه همین تیکت بنویس.")
+
+    elif data=="mylink":
+        await mylink(update,context)
+    elif data=="settings":
+        await settings(update,context)
+    elif data=="privacy":
+        await q.message.reply_text("چه کسانی پروفایلت رو ببینن؟",reply_markup=kb([[("همه کاربران","privacy:public"),("فقط دوستان","privacy:friends")]]))
+    elif data.startswith("privacy:"):
+        scope=data.split(":",1)[1]
+        if scope not in ("public","friends"): await q.answer("گزینه معتبر نیست.",show_alert=True); return
+        await p.execute("UPDATE users SET profile_scope=$2 WHERE tg_id=$1",tg,scope)
+        await q.message.reply_text("سطح نمایش پروفایلت تغییر کرد.",reply_markup=HOME)
+    elif data=="togglehidden":
+        await p.execute("UPDATE users SET hidden=NOT hidden WHERE tg_id=$1",tg)
+        u=await get_user(tg); await q.message.reply_text("پروفایلت "+("مخفی شد." if u["hidden"] else "دوباره نمایان شد."),reply_markup=HOME)
+    elif data=="clear_location":
+        await p.execute("UPDATE users SET latitude=NULL,longitude=NULL WHERE tg_id=$1",tg)
+        await q.message.reply_text("موقعیت ذخیره‌شده پاک شد.",reply_markup=HOME)
+    elif data=="deleteconfirm":
+        await q.message.reply_text("حذف کامل پروفایل، پیام‌ها و ارتباط‌ها برگشت‌پذیر نیست.",reply_markup=kb([[("بله، حذف کن","deleteyes"),("انصراف","settings")]]))
+    elif data=="deleteyes":
+        await p.execute("DELETE FROM users WHERE tg_id=$1",tg)
+        await q.message.reply_text("حسابت حذف شد. برای شروع دوباره /start رو بزن.")
+    elif data=="admin_verifications":
+        if tg not in ADMIN_IDS: await q.answer("دسترسی مدیر لازم است.",show_alert=True); return
+        await admin_panel(update,context)
+    elif data=="blocked":
+        rows=await p.fetch("SELECT u.tg_id,u.alias FROM blocks b JOIN users u ON u.tg_id=b.blocked WHERE b.blocker=$1",tg)
+        if not rows: await q.message.reply_text("لیست بلاک خالیه.")
+        for x in rows: await q.message.reply_text(esc(x["alias"] or "کاربر"),parse_mode=ParseMode.HTML,reply_markup=kb([[("رفع بلاک","unblock:"+str(x["tg_id"]))]]))
+    elif data.startswith("unblock:"):
+        await p.execute("DELETE FROM blocks WHERE blocker=$1 AND blocked=$2",tg,int(data.split(":")[1]))
+        await q.message.reply_text("رفع بلاک انجام شد.")
+    elif data.startswith("like:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        if not other:
+            await q.message.reply_text("این آیدی معتبر نیست یا پیدا نشد."); return
+        if other == tg:
+            await q.answer("نمی‌تونی خودت رو لایک کنی.", show_alert=True); return
+        target = await p.fetchrow("SELECT tg_id FROM users WHERE tg_id=$1 AND alias IS NOT NULL AND hidden=false", other)
+        if not target:
+            await q.answer("این پروفایل دیگه در دسترس نیست.", show_alert=True); return
+        blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, other)
+        if blocked:
+            await q.answer("امکان لایک کردن این کاربر وجود نداره.", show_alert=True); return
+        exists = await p.fetchval("SELECT EXISTS(SELECT 1 FROM likes WHERE liker=$1 AND liked=$2)", tg, other)
+        if exists:
+            await p.execute("DELETE FROM likes WHERE liker=$1 AND liked=$2", tg, other)
+            await q.answer("لایکت برداشته شد.")
+        else:
+            await p.execute("INSERT INTO likes(liker,liked) VALUES($1,$2) ON DUPLICATE KEY UPDATE liker=liker", tg, other)
+            mutual=await p.fetchval("SELECT EXISTS(SELECT 1 FROM likes WHERE liker=$1 AND liked=$2)",other,tg)
+            if mutual:
+                await q.message.reply_text("💚 لایک دوطرفه شد! برای اضافه‌شدن به دوستان، از دکمه «افزودن به دوستان» درخواست بفرست.")
+                try: await context.bot.send_message(other,"💚 لایک شما دوطرفه شد؛ اگر مایلید از پروفایل هم درخواست دوستی بفرستید.")
+                except Exception: pass
+            try: await context.bot.send_message(other,"🖤 یک نفر به پروفایلت علاقه نشون داده. هویتش تا وقتی علاقه دوطرفه نشه مخفی می‌مونه. برای دیدن آمار، بخش «ردپا» رو باز کن.")
+            except Exception: pass
+            await q.answer("لایک ثبت شد ❤️")
+    elif data == "friendrequests":
+        await friend_requests_menu(update, context)
+    elif data.startswith("friendadd:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        if not other or other == tg:
+            await q.message.reply_text("این آیدی معتبر نیست.")
+        else:
+            blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, other)
+            already = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friends WHERE (user1=$1 AND user2=$2) OR (user1=$2 AND user2=$1))", tg, other)
+            pending = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friend_requests WHERE sender=$1 AND receiver=$2 AND status='pending')", tg, other)
+            reverse = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friend_requests WHERE sender=$1 AND receiver=$2 AND status='pending')", other, tg)
+            if blocked:
+                await q.message.reply_text("امکان ارسال درخواست دوستی به این کاربر وجود نداره.")
+            elif already:
+                await q.message.reply_text("این کاربر از قبل در فهرست دوستانته.")
+            elif reverse:
+                a,b=sorted((tg,other))
+                await p.execute("INSERT INTO friends(user1,user2) VALUES($1,$2) ON DUPLICATE KEY UPDATE user1=user1",a,b)
+                await p.execute("UPDATE friend_requests SET status='accepted' WHERE sender=$1 AND receiver=$2",other,tg)
+                await q.message.reply_text("💚 درخواست دوستی متقابل بود؛ هر دو به فهرست دوستان اضافه شدید.")
+                try: await context.bot.send_message(other,"💚 درخواست دوستی‌ات پذیرفته شد؛ این کاربر به فهرست دوستانت اضافه شد.")
+                except Exception: pass
+            elif pending:
+                await q.message.reply_text("درخواست دوستی قبلاً فرستاده شده.")
+            else:
+                await p.execute("INSERT INTO friend_requests(sender,receiver,status) VALUES($1,$2,'pending') ON DUPLICATE KEY UPDATE status='pending',created_at=CURRENT_TIMESTAMP",tg,other)
+                me = await get_user(tg)
+                pid = me.get("public_id") or ""
+                await q.message.reply_text("💚 درخواست دوستی فرستاده شد.")
+                try:
+                    await context.bot.send_message(
+                        other,
+                        f"💚 درخواست دوستی از @{esc(pid)} دریافت کردی.",
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=kb([[("👤 دیدن پروفایل",f"view:{pid}")],
+                                         [("قبول درخواست","friendaccept:"+pid),("رد درخواست","frienddecline:"+pid)],
+                                         [("💚 درخواست‌های دوستی","friendrequests")]])
+                    )
+                except Exception:
+                    log.warning("Could not notify friend request recipient %s", other)
+    elif data.startswith("friendaccept:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        pending = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friend_requests WHERE sender=$1 AND receiver=$2 AND status='pending')",other,tg) if other else False
+        if not pending:
+            await q.message.reply_text("درخواست دوستی معتبر یا در انتظار نیست.")
+        else:
+            blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
+            if blocked:
+                await p.execute("UPDATE friend_requests SET status='declined' WHERE sender=$1 AND receiver=$2",other,tg)
+                await q.message.reply_text("به‌دلیل مسدودبودن ارتباط، درخواست پذیرفته نشد.")
+            else:
+                a,b=sorted((tg,other))
+                await p.execute("INSERT INTO friends(user1,user2) VALUES($1,$2) ON DUPLICATE KEY UPDATE user1=user1",a,b)
+                await p.execute("UPDATE friend_requests SET status='accepted' WHERE sender=$1 AND receiver=$2",other,tg)
+                await q.message.reply_text("💚 درخواست پذیرفته شد؛ این کاربر به فهرست دوستانت اضافه شد.")
+                try: await context.bot.send_message(other,"💚 درخواست دوستی‌ات پذیرفته شد؛ هر دو در فهرست دوستان RAMURE هستید.")
+                except Exception: pass
+    elif data.startswith("frienddecline:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        if other:
+            await p.execute("UPDATE friend_requests SET status='declined' WHERE sender=$1 AND receiver=$2 AND status='pending'",other,tg)
+        await q.message.reply_text("درخواست دوستی رد شد.")
+    elif data.startswith("request:"):
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        if not other:
+            await q.message.reply_text("این آیدی معتبر نیست یا پیدا نشد."); return
+        if other == tg:
+            await q.message.reply_text("نمی‌تونی برای خودت درخواست بفرستی."); return
+        target=await p.fetchrow("SELECT tg_id FROM users WHERE tg_id=$1 AND alias IS NOT NULL AND hidden=false",other)
+        if not target:
+            await q.message.reply_text("این پروفایل دیگه در دسترس نیست."); return
+        blocked=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,other)
+        if blocked:
+            await q.message.reply_text("امکان ارسال درخواست به این کاربر وجود نداره."); return
+        active=await p.fetchval("SELECT EXISTS(SELECT 1 FROM chats WHERE active=true AND ((user1=$1 AND user2=$2) OR (user1=$2 AND user2=$1)))",tg,other)
+        if active:
+            await q.message.reply_text("شما در حال حاضر با هم چت فعالی دارید."); return
+        exists=await p.fetchval("SELECT EXISTS(SELECT 1 FROM requests WHERE sender=$1 AND receiver=$2 AND status='pending')",tg,other)
+        if exists:
+            await q.message.reply_text("درخواستت قبلاً فرستاده شده."); return
+        await p.execute("INSERT INTO requests(sender,receiver) VALUES($1,$2) ON CONFLICT(sender,receiver) DO UPDATE SET status='pending',created_at=now()",tg,other)
+        await q.message.reply_text("درخواست چت فرستاده شد 🌙")
+        try:
+            await context.bot.send_message(other,"💬 یک درخواست چت ناشناس داری.",reply_markup=kb([[("مشاهده درخواست‌ها","requests")]]))
+        except Exception:
+            log.warning("Could not notify request recipient %s", other)
     elif data.startswith("accept:"):
         try:
             rid=int(data.split(":")[1])
