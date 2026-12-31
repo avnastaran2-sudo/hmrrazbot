@@ -21,9 +21,11 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements.txt ruff
       - name: Check Python syntax
         run: python -m py_compile main.py
+      - name: Check undefined Python names
+        run: ruff check --select F821 main.py
       - name: Runtime import and business-logic smoke test
         env:
           BOT_TOKEN: "123456:ci-test-token"
