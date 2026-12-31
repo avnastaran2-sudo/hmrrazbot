@@ -187,6 +187,7 @@ SECTION_HOME = ReplyKeyboardMarkup([
     [KeyboardButton("ℹ️ توضیحات"), KeyboardButton("🏠 منوی اصلی")]
 ], resize_keyboard=True, is_persistent=True)
 RAMUREGRAM_MENU = kb([
+    [("🔎 پیدا کردن آدم‌ها","discover")],
     [("💬 دایرکت","directinbox"),("💌 درخواست‌های چت","requests")],
     [("📜 تاریخچه چت","history"),("👥 دوستان","friends")],
     [("❓ سؤال روز","daily"),("🎲 چت تصادفی","random")],
