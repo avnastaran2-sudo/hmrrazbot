@@ -420,8 +420,8 @@ async def owner_archive(record_type, user_id, public_id=None, reference_id=None,
             record_type, int(user_id), public_id, reference_id, str(details)[:6000], file_id, file_type, source_key
         )
     except Exception:
+        # The primary payment/ticket tables remain authoritative; startup backfill retries this archive.
         log.exception("Owner archive write failed for %s / user %s", record_type, user_id)
-        raise
 
 
 async def charge_one_diamond(user_id, reference_key, note):
@@ -1137,11 +1137,25 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
             await update.message.reply_text("دسترسی مالک لازم است.", reply_markup=HOME)
             return
-        if not value.isdigit() or int(value) < 1 :
+        if not value.isdigit() or int(value) < 1:
             await update.message.reply_text("تعداد باید عدد صحیح و بیشتر از صفر باشه.")
             return
-        target_id = int(u["state_data"])
+        try:
+            target_id = int(u["state_data"])
+        except (TypeError, ValueError):
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("انتخاب کاربر معتبر نیست؛ انتقال رو از اول شروع کن.", reply_markup=HOME)
+            return
         amount = int(value)
+        target = await get_user(target_id)
+        if not target:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("این کاربر دیگه وجود نداره؛ انتقال لغو شد.", reply_markup=HOME)
+            return
+        current_balance = int(target.get("diamonds") or 0)
+        if amount > 9223372036854775807 - current_balance:
+            await update.message.reply_text("این مقدار از ظرفیت موجودی دیتابیس بیشتره. مقدار کمتری وارد کن.")
+            return
         await add_diamonds(target_id, amount, "owner_transfer", "owner:"+str(tg)+":"+secrets.token_hex(8), "انتقال مستقیم توسط مالک")
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
         target = await get_user(target_id)
