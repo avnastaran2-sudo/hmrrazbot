@@ -77,6 +77,12 @@ CREATE TABLE IF NOT EXISTS friends (
  user1 BIGINT NOT NULL, user2 BIGINT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(user1,user2)
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS friend_requests (
+ sender BIGINT NOT NULL, receiver BIGINT NOT NULL, status VARCHAR(20) DEFAULT 'pending',
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(sender,receiver),
+ FOREIGN KEY(sender) REFERENCES users(tg_id) ON DELETE CASCADE,
+ FOREIGN KEY(receiver) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS random_queue (
  tg_id BIGINT PRIMARY KEY, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
@@ -123,6 +129,7 @@ def kb(rows):
 
 HOME = ReplyKeyboardMarkup([
     [KeyboardButton("👤 پروفایل من"), KeyboardButton("🔎 پیدا کردن آدم‌ها")],
+    [KeyboardButton("🆔 جستجوی آیدی")],
     [KeyboardButton("💌 درخواست‌های چت"), KeyboardButton("📥 صندوق پیام")],
     [KeyboardButton("🔗 لینک ناشناس من"), KeyboardButton("⚙️ تنظیمات")],
     [KeyboardButton("👥 دوستان"), KeyboardButton("📜 تاریخچه چت")],
@@ -289,6 +296,49 @@ async def profile_text(tg):
             f"🎭 شخصیت: {esc(u.get('personality') or 'هنوز انجام ندادی')}\n"
             f"🏅 امتیاز: {u.get('points') or 0}\n"
             f"🏅 نشان: {'☑️ تأییدشده' if u.get('verified') else '🌱 عضو RAMURE'}")
+async def resolve_user_ref(value):
+    """Resolve a public RAMURE ID; numeric IDs remain supported for old buttons."""
+    value = str(value or "").strip()
+    if value.isdigit():
+        return await get_user(int(value))
+    if not re.fullmatch(r"(?i)HR[A-Z0-9]{4,14}", value):
+        return None
+    p = await db()
+    return await p.fetchrow("SELECT * FROM users WHERE UPPER(public_id)=UPPER($1)", value)
+
+
+async def send_profile_card(bot, chat_id, viewer_id, person):
+    if not person or not person.get("alias"):
+        await bot.send_message(chat_id, "این آیدی پیدا نشد یا پروفایل در دسترس نیست.")
+        return
+    target = person["tg_id"]
+    p = await db()
+    blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", viewer_id, target)
+    friends = await p.fetchval("SELECT EXISTS(SELECT 1 FROM friends WHERE (user1=$1 AND user2=$2) OR (user1=$2 AND user2=$1))", viewer_id, target)
+    if target == viewer_id or person["hidden"] or blocked or (person.get("profile_scope") == "friends" and not friends):
+        await bot.send_message(chat_id, "این پروفایل در دسترس نیست.")
+        return
+    await p.execute("INSERT INTO profile_views(viewer,viewed) VALUES($1,$2)", viewer_id, target)
+    likes = await p.fetchval("SELECT COUNT(*) FROM likes WHERE liked=$1", target)
+    caption = await profile_text(target) + f"\n❤️ لایک‌ها: {likes}"
+    public_id = person.get("public_id") or ""
+    markup = kb([
+        [("✉️ دایرکت", f"dm:{public_id}"), ("❤️ لایک", f"like:{public_id}")],
+        [("💚 افزودن به دوستان", f"friendadd:{public_id}"), ("💬 درخواست چت", f"request:{public_id}")],
+        [("🚩 گزارش", f"report:{public_id}"), ("🚫 بلاک", f"block:{public_id}")]
+    ])
+    if person.get("photo_id"):
+        await bot.send_photo(chat_id=chat_id, photo=person["photo_id"], caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+    else:
+        await bot.send_message(chat_id=chat_id, text=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+
+
+async def lookup_profile(update, context):
+    tg = update.effective_user.id
+    await set_state(tg, "profile_lookup")
+    await update.effective_message.reply_text("آیدی عمومی کاربر رو وارد کن؛ مثلاً HR12AB34.", reply_markup=ReplyKeyboardRemove())
+
+
 def esc(s):
     from html import escape
     return escape(str(s or ""))
@@ -321,7 +371,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not value:
         return
     if not state:
-        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "🛑 قطع گفتگو": end_chat}
+        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "🛑 قطع گفتگو": end_chat}
         if value in menu:
             context.user_data["skip_relay"] = True
             await menu[value](update, context)
@@ -391,6 +441,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await p.execute("UPDATE users SET city=$2,state='',state_data='' WHERE tg_id=$1", tg, value[:255])
             await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state == "profile_lookup":
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        person = await resolve_user_ref(value)
+        if not person or person["tg_id"] == tg:
+            await update.message.reply_text("آیدی پیدا نشد. شناسه عمومی مثل HR12AB34 رو وارد کن.", reply_markup=HOME)
+        else:
+            await send_profile_card(context.bot, update.effective_chat.id, tg, person)
     elif state == "direct_message":
         target = int(u["state_data"])
         blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, target)
