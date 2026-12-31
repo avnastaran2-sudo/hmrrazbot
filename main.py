@@ -1187,6 +1187,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             await update.message.reply_text("فرمت زمان اشتباهه یا زمان گذشته. نمونه: 1405-10-12 18:30"); return
         job_id=int(u.get("state_data") or 0)
+        p = await db()
         await p.execute("UPDATE owner_broadcasts SET scheduled_at=$2,status='scheduled' WHERE id=$1 AND status='scheduled'",job_id,epoch)
         await reset_section_state(tg)
         await update.message.reply_text("⏰ زمان ارسال برای "+local_dt.strftime("%Y-%m-%d %H:%M")+" به وقت ایران تنظیم شد.",reply_markup=HOME)
