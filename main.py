@@ -269,6 +269,197 @@ async def get_user(tg):
     p = await db()
     return await p.fetchrow("SELECT * FROM users WHERE tg_id=$1", tg)
 
+
+
+def rial_price(diamonds):
+    if diamonds < 16:
+        raise ValueError("حداقل خرید ۱۶ الماس است.")
+    return 220000 + (diamonds - 16) * 14000
+
+
+def ton_price(diamonds):
+    from decimal import Decimal
+    if diamonds < 16:
+        raise ValueError("حداقل خرید ۱۶ الماس است.")
+    return Decimal(diamonds) / Decimal(160)
+
+
+def fmt_ton(value):
+    return format(value, "f").rstrip("0").rstrip(".")
+
+
+async def add_diamonds(tg, amount, kind, reference_key, note=""):
+    if amount <= 0:
+        raise ValueError("مقدار الماس باید مثبت باشد.")
+    p = await db()
+    async with p.raw.acquire() as conn:
+        await conn.begin()
+        try:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "INSERT IGNORE INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,%s,%s,%s,%s)",
+                    (tg, amount, kind, reference_key, note[:500])
+                )
+                inserted = cur.rowcount == 1
+                if inserted:
+                    await cur.execute("UPDATE users SET diamonds=diamonds+%s WHERE tg_id=%s", (amount, tg))
+            await conn.commit()
+            return inserted
+        except Exception:
+            await conn.rollback()
+            raise
+
+
+async def apply_referral(new_user_id, referral_token):
+    if not referral_token:
+        return False
+    p = await db()
+    async with p.raw.acquire() as conn:
+        await conn.begin()
+        try:
+            async with conn.cursor(DictCursor) as cur:
+                await cur.execute("SELECT tg_id FROM users WHERE referral_token=%s LIMIT 1", (referral_token,))
+                ref = await cur.fetchone()
+                if not ref or int(ref["tg_id"]) == int(new_user_id):
+                    await conn.rollback()
+                    return False
+                referrer_id = int(ref["tg_id"])
+                await cur.execute(
+                    "INSERT IGNORE INTO diamond_referrals(referrer_id,referred_id) VALUES(%s,%s)",
+                    (referrer_id, new_user_id)
+                )
+                if cur.rowcount != 1:
+                    await conn.rollback()
+                    return False
+                for uid, suffix in ((referrer_id, "referrer"), (new_user_id, "referred")):
+                    await cur.execute(
+                        "INSERT IGNORE INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,1,'referral',%s,'پاداش دعوت دوست')",
+                        (uid, "referral:"+str(new_user_id)+":"+suffix)
+                    )
+                    if cur.rowcount == 1:
+                        await cur.execute("UPDATE users SET diamonds=diamonds+1 WHERE tg_id=%s", (uid,))
+            await conn.commit()
+            return True
+        except Exception:
+            await conn.rollback()
+            raise
+
+
+async def review_diamond_topup(order_id, admin_id, approve):
+    if not OWNER_ID or admin_id != OWNER_ID:
+        return None
+    p = await db()
+    async with p.raw.acquire() as conn:
+        await conn.begin()
+        try:
+            async with conn.cursor(DictCursor) as cur:
+                await cur.execute("SELECT * FROM diamond_topups WHERE id=%s FOR UPDATE", (order_id,))
+                order = await cur.fetchone()
+                if not order or order["status"] != "pending":
+                    await conn.rollback()
+                    return None
+                status = "approved" if approve else "rejected"
+                await cur.execute(
+                    "UPDATE diamond_topups SET status=%s,admin_id=%s,reviewed_at=NOW() WHERE id=%s AND status='pending'",
+                    (status, admin_id, order_id)
+                )
+                if cur.rowcount != 1:
+                    await conn.rollback()
+                    return None
+                if approve:
+                    await cur.execute(
+                        "INSERT IGNORE INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,%s,'topup',%s,%s)",
+                        (order["user_id"], order["amount_diamonds"], "topup:"+str(order_id), "شارژ از طریق "+order["method"])
+                    )
+                    if cur.rowcount == 1:
+                        await cur.execute("UPDATE users SET diamonds=diamonds+%s WHERE tg_id=%s",
+                                          (order["amount_diamonds"], order["user_id"]))
+            await conn.commit()
+            return order
+        except Exception:
+            await conn.rollback()
+            raise
+
+
+async def diamonds_menu(update, context):
+    tg = update.effective_user.id
+    p = await db()
+    balance = await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", tg) or 0
+    rows = [[("➕ افزایش موجودی", "diamond_add"), ("👥 دعوت از دوستان", "diamond_referral")]]
+    if OWNER_ID and tg == OWNER_ID:
+        rows.append([("💎 انتقال موجودی", "diamond_transfer")])
+    rows.append([("🏠 منوی اصلی", "home")])
+    await update.effective_message.reply_text("💎 موجودی الماس تو: "+str(balance),
+                                               reply_markup=kb(rows))
+
+
+async def diamond_add_menu(update, context):
+    await update.effective_message.reply_text(
+        "روش افزایش موجودی رو انتخاب کن:",
+        reply_markup=kb([[("💠 واریز TON", "topup:ton")],
+                         [("💳 واریز ریالی", "topup:rial")],
+                         [("بازگشت", "diamonds")]])
+    )
+
+
+async def diamond_referral_menu(update, context):
+    tg = update.effective_user.id
+    p = await db()
+    token = await p.fetchval("SELECT referral_token FROM users WHERE tg_id=$1", tg)
+    link = "https://t.me/"+BOT_USERNAME+"?start=ref_"+str(token)
+    await update.effective_message.reply_text(
+        "👥 لینک دعوت اختصاصی تو:\n"+link+
+        "\n\nبا ورود عضو جدید از لینک تو، هر دو ۱ الماس هدیه می‌گیرید. دعوت خودت یا حسابی که قبلاً عضو بوده پاداش ندارد.",
+        reply_markup=kb([[("💎 بازگشت به موجودی", "diamonds")]])
+    )
+
+
+async def save_topup_receipt(update, context, receipt_file_id, receipt_type):
+    tg = update.effective_user.id
+    u = await get_user(tg)
+    if not u or not (u.get("state") or "").startswith("diamond_receipt:"):
+        return False
+    try:
+        _, method, amount_s = u["state"].split(":", 2)
+        amount = int(amount_s)
+    except Exception:
+        await update.effective_message.reply_text("اطلاعات درخواست ناقصه؛ دوباره از بخش موجودی شروع کن.")
+        return True
+    if amount < 16 or method not in ("ton", "rial"):
+        await update.effective_message.reply_text("درخواست معتبر نیست؛ دوباره از بخش موجودی شروع کن.")
+        return True
+    rial = rial_price(amount) if method == "rial" else None
+    ton = ton_price(amount) if method == "ton" else None
+    p = await db()
+    order = await p.fetchrow(
+        "INSERT INTO diamond_topups(user_id,public_id,method,amount_diamonds,amount_ton,amount_rial,receipt_file_id,receipt_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+        tg, u.get("public_id"), method, amount, ton, rial, receipt_file_id, receipt_type
+    )
+    await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+    expected = format(rial, ",")+" ریال" if method == "rial" else fmt_ton(ton)+" TON"
+    await update.effective_message.reply_text(
+        "رسیدت ثبت شد.\nدرخواست #"+str(order["id"])+
+        "\nتعداد: "+str(amount)+" الماس\nمبلغ مورد انتظار: "+expected+
+        "\nبعد از بررسی مالک نتیجه اعلام می‌شه.",
+        reply_markup=HOME
+    )
+    caption = (
+        "💎 درخواست شارژ الماس #"+str(order["id"])+"\n"+
+        "روش: "+("ریالی" if method == "rial" else "TON")+"\n"+
+        "کاربر عددی: "+str(tg)+"\nشناسه RAMURE: @"+str(u.get("public_id") or "—")+
+        "\nتعداد: "+str(amount)+" الماس\nمبلغ محاسبه‌شده: "+expected+
+        "\nوضعیت: در انتظار بررسی رسید"
+    )
+    if OWNER_ID:
+        markup = kb([[("✅ تأیید و شارژ", "topupapprove:"+str(order["id"])),
+                      ("❌ رد", "topupreject:"+str(order["id"]))]])
+        if receipt_type == "photo":
+            await context.bot.send_photo(OWNER_ID, receipt_file_id, caption=caption, reply_markup=markup)
+        else:
+            await context.bot.send_document(OWNER_ID, receipt_file_id, caption=caption, reply_markup=markup)
+    return True
+
+
 async def ensure_user(tg):
     p = await db()
     created = await p.execute("INSERT INTO users(tg_id,link_token,referral_token) VALUES($1,$2,$3) ON CONFLICT(tg_id) DO NOTHING",
