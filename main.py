@@ -1298,6 +1298,46 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "\n\nبعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.",
             reply_markup=ReplyKeyboardRemove()
         )
+    elif state in ("owner_post_text", "owner_post_buttons"):
+        if tg != OWNER_ID or not OWNER_ID:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("دسترسی مالک لازم است.", reply_markup=HOME)
+            return
+        if value.strip().lower() in ("/cancel", "لغو", "انصراف"):
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("ساخت پست لغو شد.", reply_markup=HOME)
+            return
+        if state == "owner_post_text":
+            if not value.strip() or len(value) > 4096:
+                await update.message.reply_text("متن پست باید بین ۱ تا ۴۰۹۶ کاراکتر باشه.")
+                return
+            await p.execute("UPDATE users SET state='owner_post_buttons',state_data=$2 WHERE tg_id=$1", tg, value.strip())
+            await update.message.reply_text("حالا دکمه‌های شیشه‌ای رو وارد کن؛ هر دکمه در یک خط با این قالب:\nعنوان دکمه | https://t.me/RAMUREBOT?start=discover\n\nبرای چند دکمه، هرکدوم رو در یک خط بنویس. حداکثر ۸ دکمه.\nاگر دکمه نمی‌خوای بنویس: بدون دکمه\nبرای لغو: /cancel")
+            return
+        post_text = (u.get("state_data") or "").strip()
+        buttons = []
+        if value.strip().lower() not in ("بدون دکمه", "بدون دکمه.", "no buttons"):
+            for raw_line in value.splitlines():
+                if not raw_line.strip():
+                    continue
+                title, sep, url = raw_line.partition("|")
+                title, url = title.strip(), url.strip()
+                if not sep or not title or len(title) > 64 or not re.match(r"^https?://", url, re.I):
+                    await update.message.reply_text("قالب یکی از دکمه‌ها اشتباهه. هر خط باید به شکل «عنوان دکمه | https://... » باشه. دوباره بفرست یا «بدون دکمه» رو وارد کن.")
+                    return
+                buttons.append(InlineKeyboardButton(title, url=url))
+                if len(buttons) > 8:
+                    await update.message.reply_text("حداکثر ۸ دکمه می‌تونی برای هر پست بذاری.")
+                    return
+        markup = InlineKeyboardMarkup([[button] for button in buttons]) if buttons else None
+        try:
+            sent = await context.bot.send_message(chat_id=SPONSOR_CHANNEL, text=post_text, reply_markup=markup)
+        except Exception:
+            log.exception("Owner channel post publish failed")
+            await update.message.reply_text("انتشار پست ناموفق بود. مطمئن شو ربات در کانال RAMURE ادمین و مجاز به ارسال پیامه؛ بعد دوباره تلاش کن.", reply_markup=kb([[("↩️ پنل مالک","owner_panel")]]))
+            return
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        await update.message.reply_text("✅ پست با موفقیت در کانال RAMURE منتشر شد.\nشناسه پیام: "+str(sent.message_id), reply_markup=kb([[("↩️ پنل مالک","owner_panel")]]))
     elif state == "owner_transfer_public":
         if tg != OWNER_ID:
             await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
@@ -1838,7 +1878,7 @@ async def owner_panel(update, context):
         "\n🎫 پیام‌های تیکت ذخیره‌شده: "+str(tickets)+"\n🗂 رسیدها و پرداخت‌ها: "+str(receipts),
         reply_markup=kb([[("🗂 آرشیو رسیدها","owner_receipts")],[("🎫 آرشیو تیکت‌ها","owner_tickets")],
                          [("💳 بررسی شارژها","diamond_topups")],[("👑 بررسی VIP","owner_vip_orders")],
-                         [("💎 انتقال الماس","diamond_transfer")],[("🛠 پنل مدیریت","adminpanel")],[("🏠 منوی اصلی","home")]])
+                         [("💎 انتقال الماس","diamond_transfer")],[("📢 ساخت پست کانال","owner_post_start")],[("🛠 پنل مدیریت","adminpanel")],[("🏠 منوی اصلی","home")]])
     )
 
 
@@ -1962,6 +2002,11 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("این بخش فقط برای مالک اصلیه.", show_alert=True); return
         await owner_panel(update, context)
+    elif data == "owner_post_start":
+        if not OWNER_ID or tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه انتشار پست دارد.", show_alert=True); return
+        await set_state(tg, "owner_post_text")
+        await q.message.reply_text("📢 متن پست کانال RAMURE رو بفرست.\n\nبعدش می‌تونی برای پست دکمه شیشه‌ای تعریف کنی. برای لغو، /cancel رو بزن.", reply_markup=ReplyKeyboardRemove())
     elif data == "owner_receipts" or data.startswith("owner_receipts:"):
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
