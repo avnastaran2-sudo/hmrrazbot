@@ -1053,6 +1053,11 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     value = (update.message.text or "").strip()
     if not value:
         return
+    if value in ("🛑 قطع مکالمه", "🛑 قطع گفتگو"):
+        await reset_section_state(tg)
+        context.user_data["skip_relay"] = True
+        await end_chat(update, context)
+        return
     if (state in CONTACT_BLOCK_STATES or state.startswith("social_") or state.startswith("reply_inbox:") or state.startswith("capsule_write:")) and contains_external_contact(value):
         context.user_data["skip_relay"] = True
         await update.message.reply_text("🚫 ارسال آیدی، نام کاربری تلگرام، شماره تماس یا لینک در این بخش مجاز نیست. متن رو بدون اطلاعات تماس بفرست.")
@@ -1692,9 +1697,13 @@ async def random_chat(update, context):
             try:
                 await context.bot.send_message(
                     uid,
-                    f"🎲 یک هم‌صحبت پیدا شد! چت شروع شد.\nآیدی عمومی هم‌صحبت: @{esc(peer_id)}\nبرای دیدن پروفایلش از دکمه زیر استفاده کن. برای پایان چت، «🛑 قطع گفتگو» رو بزن.",
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=kb([[("👤 دیدن پروفایل هم‌صحبت", f"view:{peer_id}")], [("🏠 منو", "home")]])
+                    "🎲 یک هم‌صحبت پیدا شد! چت شروع شد.\\nبرای پایان چت، دکمه «🛑 قطع مکالمه» پایین صفحه رو بزن.",
+                    reply_markup=ACTIVE_HOME
+                )
+                await context.bot.send_message(
+                    uid,
+                    "برای دیدن پروفایل هم‌صحبت:",
+                    reply_markup=kb([[("👤 دیدن پروفایل هم‌صحبت", f"view:{peer_id}")]])
                 )
             except Exception:
                 log.warning("Could not notify random chat participant %s", uid)
@@ -2297,7 +2306,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("چت ناشناس شروع شد. پیام‌هات از طریق RAMURE ردوبدل می‌شن.")
         for uid in (tg, sender_id):
             try:
-                await context.bot.send_message(uid,"🌙 درخواست پذیرفته شد. الان به‌صورت ناشناس متصل شدی. پیام بفرست؛ برای پایان از دکمه «🛑 قطع گفتگو» استفاده کن.",reply_markup=HOME)
+                await context.bot.send_message(uid,"🌙 درخواست پذیرفته شد. الان به‌صورت ناشناس متصل شدی. پیام بفرست؛ برای پایان چت، دکمه «🛑 قطع مکالمه» پایین صفحه رو بزن.",reply_markup=ACTIVE_HOME)
             except Exception:
                 log.warning("Could not notify chat participant %s", uid)
     elif data.startswith("decline:"):
