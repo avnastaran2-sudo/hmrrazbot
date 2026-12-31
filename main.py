@@ -3,7 +3,6 @@ import re
 import asyncio
 import secrets
 import logging
-import json
 from datetime import datetime, timezone
 
 import re
@@ -137,26 +136,6 @@ HOME = ReplyKeyboardMarkup([
 ], resize_keyboard=True, is_persistent=True)
 AGE_KB = ReplyKeyboardMarkup([[str(n) for n in range(i, min(i+5, 100))] for i in range(1, 100, 5)], resize_keyboard=True, is_persistent=True)
 GENDER_KB = ReplyKeyboardMarkup([[KeyboardButton("👩"), KeyboardButton("👨")]], resize_keyboard=True, one_time_keyboard=True)
-CITY_FILE = os.path.join(os.path.dirname(__file__), "iran_cities.json")
-with open(CITY_FILE, "r", encoding="utf-8") as city_file:
-    CITY_DATA = {item["province"]: item["cities"] for item in json.load(city_file)}
-PROVINCES = list(CITY_DATA)
-PROVINCE_KB = ReplyKeyboardMarkup([[KeyboardButton(x)] for x in PROVINCES], resize_keyboard=True, is_persistent=True)
-
-def city_keyboard(province, page=0):
-    cities = CITY_DATA.get(province, [])
-    page_size = 60
-    page_count = max(1, (len(cities) + page_size - 1) // page_size)
-    page = max(0, min(page, page_count - 1))
-    part = cities[page * page_size:(page + 1) * page_size]
-    rows = [[KeyboardButton(x) for x in part[i:i+4]] for i in range(0, len(part), 4)]
-    nav = []
-    if page > 0: nav.append(KeyboardButton("⬅️ صفحه قبل"))
-    if page < page_count - 1: nav.append(KeyboardButton("صفحه بعد ➡️"))
-    if nav: rows.append(nav)
-    rows.append([KeyboardButton("بازگشت به استان‌ها")])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
-
 LOC_KB = ReplyKeyboardMarkup([[KeyboardButton("📍 ارسال موقعیت", request_location=True)], [KeyboardButton("رد")]], resize_keyboard=True, one_time_keyboard=True)
 
 class MariaPool:
@@ -354,35 +333,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("سن رو با دکمه‌های ۱ تا ۹۹ انتخاب کن.", reply_markup=AGE_KB)
             return
         await p.execute("UPDATE users SET age=$2,state='set_city' WHERE tg_id=$1", tg, int(value))
-        await update.message.reply_text("استانت رو انتخاب کن؛ بعد نام شهرت رو وارد می‌کنی.", reply_markup=PROVINCE_KB)
-    elif state == "set_city":
+        await update.message.reply_text("اسم شهرت رو بنویس؛ اگر نمی‌خوای ثبت کنی، «رد» رو بفرست.", reply_markup=ReplyKeyboardRemove())
+    elif state in ("set_city", "set_city_name"):
         if value == "رد":
-            await p.execute("UPDATE users SET city='',state='set_gender' WHERE tg_id=$1", tg)
-            await update.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
-        elif value in PROVINCES:
-            await set_state(tg, "set_city_name", value + "|0")
-            await update.message.reply_text(f"شهر {value} رو از فهرست انتخاب کن.", reply_markup=city_keyboard(value, 0))
+            await p.execute("UPDATE users SET city='',state='set_gender',state_data='' WHERE tg_id=$1", tg)
         else:
-            await update.message.reply_text("اول یکی از استان‌های فهرست رو انتخاب کن.", reply_markup=PROVINCE_KB)
-    elif state == "set_city_name":
-        province, page_text = (u["state_data"] or "").rsplit("|", 1)
-        page = int(page_text)
-        if value == "صفحه بعد ➡️":
-            page += 1
-            await set_state(tg, "set_city_name", province + "|" + str(page))
-            await update.message.reply_text(f"شهرهای استان {province} — صفحه {page+1}", reply_markup=city_keyboard(province, page))
-        elif value == "⬅️ صفحه قبل":
-            page = max(0, page - 1)
-            await set_state(tg, "set_city_name", province + "|" + str(page))
-            await update.message.reply_text(f"شهرهای استان {province} — صفحه {page+1}", reply_markup=city_keyboard(province, page))
-        elif value == "بازگشت به استان‌ها":
-            await set_state(tg, "set_city", "")
-            await update.message.reply_text("استانت رو انتخاب کن.", reply_markup=PROVINCE_KB)
-        elif value in CITY_DATA.get(province, []):
-            await p.execute("UPDATE users SET city=$2,state='set_gender',state_data='' WHERE tg_id=$1", tg, value + "، " + province)
-            await update.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
-        else:
-            await update.message.reply_text("لطفاً شهر رو از دکمه‌های فهرست انتخاب کن.", reply_markup=city_keyboard(province, page))
+            await p.execute("UPDATE users SET city=$2,state='set_gender',state_data='' WHERE tg_id=$1", tg, value[:255])
+        await update.message.reply_text("جنسیتت رو انتخاب کن.", reply_markup=GENDER_KB)
     elif state == "set_gender":
         if value not in ("👩", "👨"):
             await update.message.reply_text("یکی از دو گزینه 👩 یا 👨 رو انتخاب کن.", reply_markup=GENDER_KB)
@@ -422,27 +379,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await p.execute("UPDATE users SET gender=$2,state='' WHERE tg_id=$1", tg, value)
         await update.message.reply_text("جنسیت به‌روزرسانی شد.", reply_markup=HOME)
-    elif state == "edit_city_province":
-        if value not in PROVINCES:
-            await update.message.reply_text("استان رو از فهرست انتخاب کن.", reply_markup=PROVINCE_KB); return
-        await set_state(tg, "edit_city_name", value + "|0")
-        await update.message.reply_text(f"شهر جدیدت رو از فهرست {value} انتخاب کن.", reply_markup=city_keyboard(value, 0))
-    elif state == "edit_city_name":
-        province, page_text = (u["state_data"] or "").rsplit("|", 1)
-        page = int(page_text)
-        if value == "صفحه بعد ➡️":
-            page += 1
-            await set_state(tg, "edit_city_name", province + "|" + str(page))
-            await update.message.reply_text("صفحه بعد شهرها", reply_markup=city_keyboard(province, page))
-        elif value == "⬅️ صفحه قبل":
-            page = max(0, page - 1)
-            await set_state(tg, "edit_city_name", province + "|" + str(page))
-            await update.message.reply_text("صفحه قبل شهرها", reply_markup=city_keyboard(province, page))
-        elif value in CITY_DATA.get(province, []):
-            await p.execute("UPDATE users SET city=$2,state='' WHERE tg_id=$1", tg, value + "، " + province)
-            await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
+    elif state in ("edit_city", "edit_city_province", "edit_city_name"):
+        if value == "رد":
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("شهر بدون تغییر موند.", reply_markup=HOME)
         else:
-            await update.message.reply_text("شهر رو از فهرست انتخاب کن.", reply_markup=city_keyboard(province, page))
+            await p.execute("UPDATE users SET city=$2,state='',state_data='' WHERE tg_id=$1", tg, value[:255])
+            await update.message.reply_text("شهرت به‌روزرسانی شد.", reply_markup=HOME)
     elif state == "direct_message":
         target = int(u["state_data"])
         blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, target)
@@ -760,7 +703,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif field=="location":
             await set_state(tg,"edit_location"); await q.message.reply_text("موقعیتت رو بفرست.", reply_markup=LOC_KB)
         elif field=="city":
-            await set_state(tg,"edit_city_province"); await q.message.reply_text("استان جدیدت رو انتخاب کن.", reply_markup=PROVINCE_KB)
+            await set_state(tg,"edit_city"); await q.message.reply_text("اسم شهر جدیدت رو بنویس؛ برای لغو «رد» رو بفرست.", reply_markup=ReplyKeyboardRemove())
         else:
             await set_state(tg,"edit_"+field); await q.message.reply_text("مقدار جدید رو بفرست.")
     elif data=="discover":
