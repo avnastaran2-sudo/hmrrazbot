@@ -1075,6 +1075,14 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["skip_relay"] = True
         await section_description(update, context)
         return
+    # A pending owner-transfer prompt must not hijack unrelated menu messages.
+    if state in ("owner_transfer_public", "owner_transfer_amount") and value in {
+        "💌 پیام ناشناس", "🌐 RAMUREgram", "👤 پروفایل من", "⚙️ تنظیمات",
+        "🎫 پشتیبانی", "💎 موجودی", "🔎 پیدا کردن آدم‌ها"
+    }:
+        await reset_section_state(tg)
+        state = ""
+        context.user_data["skip_relay"] = False
     if not state:
         menu = {
             "👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover,
@@ -1754,6 +1762,12 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await require_sponsor(update, context):
         return
     await ensure_user(tg)
+    # Leave an unfinished owner-transfer flow when the user chooses another inline menu.
+    if data != "diamond_transfer":
+        await (await db()).execute(
+            "UPDATE users SET state='',state_data='' WHERE tg_id=$1 AND state IN ('owner_transfer_public','owner_transfer_amount')",
+            tg
+        )
     if data == "home":
         context.user_data["current_section"] = "general"
     elif data in ("discover", "lookup", "directinbox", "requests", "friends", "friendrequests", "history", "random", "daily", "starter", "socialhub", "confession", "gameshub", "compat", "leaderboard", "footprint", "disappear", "capsule"):
