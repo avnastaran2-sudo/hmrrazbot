@@ -11,6 +11,21 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: ci
+          MARIADB_USER: ci
+          MARIADB_PASSWORD: ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,25 +41,80 @@ jobs:
         run: python -m py_compile main.py
       - name: Check undefined Python names
         run: ruff check --select F821 main.py
-      - name: Runtime import and business-logic smoke test
+      - name: Runtime and MariaDB integration smoke test
         env:
           BOT_TOKEN: "123456:ci-test-token"
           MYSQL_HOST: "127.0.0.1"
+          MYSQL_PORT: "3306"
           MYSQL_USER: "ci"
           MYSQL_PASSWORD: "ci"
           MYSQL_DATABASE: "ci"
           OWNER_ID: "987654321"
         run: |
           python - <<'PY'
+          import asyncio
           from decimal import Decimal
           import main
-          assert main.OWNER_ID == 987654321
-          assert main.OWNER_ID in main.ADMIN_IDS
-          assert main.rial_price(30) == 420000
-          assert main.ton_price(160) == Decimal("1")
-          assert {"m1", "m3", "m6", "m10", "y1"} == set(main.VIP_PLANS)
-          assert callable(main.owner_panel) and callable(main.owner_archive)
-          print("RAMURE import and smoke tests passed")
+
+          async def smoke():
+              assert main.OWNER_ID == 987654321
+              assert main.OWNER_ID in main.ADMIN_IDS
+              assert main.rial_price(30) == 420000
+              assert main.ton_price(160) == Decimal("1")
+              assert {"m1", "m3", "m6", "m10", "y1"} == set(main.VIP_PLANS)
+              assert callable(main.owner_panel) and callable(main.owner_archive)
+
+              p = await main.db()
+              owner = main.OWNER_ID
+              other = owner + 1
+              await p.execute(
+                  "INSERT INTO users(tg_id,link_token,referral_token,public_id,diamonds) VALUES($1,$2,$3,$4,0)",
+                  owner, "ci-owner-link", "ci-owner-ref", "HRTEST1234"
+              )
+              await p.execute(
+                  "INSERT INTO users(tg_id,link_token,referral_token,public_id,diamonds) VALUES($1,$2,$3,$4,0)",
+                  other, "ci-user-link", "ci-user-ref", "HRTEST5678"
+              )
+
+              await main.add_diamonds(owner, 5, "ci", "ci-owner-credit", "CI")
+              ok, free = await main.charge_one_diamond(owner, "ci-owner-charge", "CI")
+              assert ok and free
+              assert await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", owner) == 5
+
+              await main.add_diamonds(other, 2, "ci", "ci-user-credit", "CI")
+              ok, free = await main.charge_one_diamond(other, "ci-user-charge", "CI")
+              assert ok and not free
+              assert await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", other) == 1
+
+              ticket = await p.fetchrow("INSERT INTO support_tickets(user_id) VALUES($1) RETURNING id", other)
+              msg = await p.fetchrow(
+                  "INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3) RETURNING id",
+                  ticket["id"], other, "CI ticket"
+              )
+              await main.owner_archive("ticket_message", other, "HRTEST5678", ticket["id"], "CI ticket",
+                                       source_key="legacy-ticket-message:" + str(msg["id"]))
+              archive = await p.fetchrow("SELECT * FROM owner_archive WHERE source_key=$1",
+                                         "legacy-ticket-message:" + str(msg["id"]))
+              assert archive and archive["user_id"] == other and archive["public_id"] == "HRTEST5678"
+
+              vip_id, _ = await main.create_vip_order(owner, "m1", "rial")
+              await p.execute("UPDATE vip_orders SET receipt_file_id='ci-file',receipt_type='document' WHERE id=$1", vip_id)
+              assert await main.review_vip_order(vip_id, owner, True)
+
+              topup = await p.fetchrow(
+                  "INSERT INTO diamond_topups(user_id,public_id,method,amount_diamonds,amount_ton,amount_rial,receipt_file_id,receipt_type) VALUES($1,$2,'rial',30,NULL,420000,'ci-file','document') RETURNING id",
+                  other, "HRTEST5678"
+              )
+              assert await main.review_diamond_topup(topup["id"], owner, True)
+              assert await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", other) == 31
+
+              count = await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE user_id=$1", other)
+              assert count >= 1
+              main.pool.raw.close()
+              await main.pool.raw.wait_closed()
+
+          asyncio.run(smoke())
+          print("RAMURE MariaDB integration tests passed")
           PY
       - name: Build ZIP
         run: |
