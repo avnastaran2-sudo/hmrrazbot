@@ -237,6 +237,12 @@ HOME = ReplyKeyboardMarkup([
     [KeyboardButton("🌐 RAMUREgram"), KeyboardButton("👤 پروفایل من")],
     [KeyboardButton("⚙️ تنظیمات"), KeyboardButton("🎫 پشتیبانی")]
 ], resize_keyboard=True, is_persistent=True)
+OWNER_HOME = ReplyKeyboardMarkup([
+    [KeyboardButton("💎 موجودی"), KeyboardButton("💌 پیام ناشناس")],
+    [KeyboardButton("🌐 RAMUREgram"), KeyboardButton("👤 پروفایل من")],
+    [KeyboardButton("⚙️ تنظیمات"), KeyboardButton("🎫 پشتیبانی")],
+    [KeyboardButton("👑 پنل مالک")]
+], resize_keyboard=True, is_persistent=True)
 ACTIVE_HOME = ReplyKeyboardMarkup([
     [KeyboardButton("💎 موجودی"), KeyboardButton("💌 پیام ناشناس")],
     [KeyboardButton("🌐 RAMUREgram"), KeyboardButton("👤 پروفایل من")],
@@ -899,7 +905,7 @@ async def ensure_user(tg):
 
 async def send_home(update, text="🌙 <b>خوش برگشتی به RAMURE</b>\n\n🖤 دوباره اینجایی؛ آماده‌ای برای کشف آدم‌های جدید، گفت‌وگو و تجربه‌های تازه؟\n\n✨ از منوی اصلی، بخش موردنظرت رو انتخاب کن و ادامه بده."):
     target = update.effective_message
-    await target.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=HOME)
+    await target.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=OWNER_HOME if update.effective_user and update.effective_user.id == OWNER_ID and OWNER_ID else HOME)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await sponsor_member(context.bot, update.effective_user.id):
@@ -1084,7 +1090,7 @@ async def section_description(update, context):
             "بهت نمایش داده می‌شه.\n\n"
             "💎 <b>هزینه استفاده</b>\n"
             "جست‌وجو رایگانه؛ ارسال درخواست چت و دایرکت هرکدوم ۱ الماس هزینه دارن. "
-            "کاربران VIP و مالک از کسر الماس معاف هستن.\n\n"
+            "دارندگان VIP در مدت اعتبار اشتراک از کسر الماس معاف هستن.\n\n"
             "🛡 <b>قوانین ارتباط</b>\n"
             "برای حفظ حریم خصوصی، ردوبدل‌کردن آیدی، نام کاربری تلگرام، شماره تماس و لینک در پیام‌ها و پروفایل‌ها مجاز نیست."
         ),
@@ -1142,7 +1148,7 @@ async def section_description(update, context):
             "با خرید اشتراک ۱، ۳، ۶، ۱۰ یا ۱۲ ماهه، در مدت اعتبار VIP از قابلیت‌های الماسی بدون کسر الماس استفاده کن.\n\n"
             "✨ <b>قابلیت‌های دارای هزینه</b>\n"
             "جست‌وجوی کاربران رایگانه؛ ارسال درخواست چت و ارسال دایرکت هرکدوم ۱ الماس هزینه دارن. "
-            "دارندگان VIP و مالک از این کسرها معاف هستن."
+            "دارندگان VIP در مدت اعتبار اشتراک از این کسرها معاف هستن."
         ),
     }
     description = descriptions.get(section)
@@ -1202,6 +1208,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
     if value in section_by_button:
         context.user_data["current_section"] = section_by_button[value]
+    if value == "👑 پنل مالک":
+        context.user_data["skip_relay"] = True
+        if tg == OWNER_ID and OWNER_ID:
+            await owner_panel(update, context)
+        else:
+            await update.message.reply_text("این گزینه در دسترس نیست.", reply_markup=HOME)
+        return
     if value == "🏠 منوی اصلی":
         await reset_section_state(tg)
         context.user_data["current_section"] = "general"
@@ -1483,7 +1496,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.message.reply_text("برای ارسال دایرکت به ۱ الماس نیاز داری. از بخش «💎 موجودی» می‌تونی موجودی‌ات رو افزایش بدی یا VIP بخری.", reply_markup=HOME)
                 return
             direct_item = await p.fetchrow("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct') RETURNING id", target, tg, value[:3000])
-            await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد."+(" به‌دلیل دسترسی ویژه یا VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."), reply_markup=HOME)
+            await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد."+(" با اشتراک VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."), reply_markup=HOME)
             try:
                 await context.bot.send_message(target, f"✉️ دایرکت جدید:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
                     reply_markup=kb([[("↩️ پاسخ", "replyin:"+str(direct_item["id"]))]]))
