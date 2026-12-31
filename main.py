@@ -460,7 +460,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد.", reply_markup=HOME)
             try:
                 await context.bot.send_message(target, f"✉️ پیام مستقیم از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
-                    reply_markup=kb([[("@"+sender['public_id'], f"view:{tg}")]]))
+                    reply_markup=kb([[("@"+sender['public_id'], f"view:{sender['public_id']}")]]))
             except Exception:
                 pass
     elif state == "edit_status":
@@ -726,24 +726,13 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await q.message.reply_text(caption,parse_mode=ParseMode.HTML,reply_markup=markup)
     elif data.startswith("view:"):
-        target = int(data.split(":")[1])
-        person = await get_user(target)
-        blocked_view=await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,target)
-        friends_view=await p.fetchval("SELECT EXISTS(SELECT 1 FROM friends WHERE (user1=$1 AND user2=$2) OR (user1=$2 AND user2=$1))",tg,target)
-        if not person or not person["alias"] or person["hidden"] or blocked_view or (person.get("profile_scope")=="friends" and not friends_view):
-            await q.message.reply_text("این پروفایل در دسترس نیست.")
-        else:
-            if tg != target: await p.execute("INSERT INTO profile_views(viewer,viewed) VALUES($1,$2)",tg,target)
-            likes = await p.fetchval("SELECT COUNT(*) FROM likes WHERE liked=$1", target)
-            caption = await profile_text(target) + f"\n❤️ لایک‌ها: {likes}"
-            markup = kb([[("✉️ ارسال دایرکت",f"dm:{target}"),("❤️ لایک",f"like:{target}")],[("💬 درخواست چت",f"request:{target}"),("🚫 بلاک","block:{target}")]])
-            if person.get("photo_id"):
-                await context.bot.send_photo(chat_id=q.message.chat_id, photo=person["photo_id"],
-                    caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
-            else:
-                await q.message.reply_text(caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+        person = await resolve_user_ref(data.split(":",1)[1])
+        await send_profile_card(context.bot, q.message.chat_id, tg, person)
     elif data.startswith("dm:"):
-        target = int(data.split(":")[1])
+        person = await resolve_user_ref(data.split(":",1)[1])
+        target = person["tg_id"] if person else 0
+        if not target:
+            await q.message.reply_text("آیدی این کاربر پیدا نشد."); return
         if target == tg:
             await q.message.reply_text("نمی‌تونی به خودت پیام بدی."); return
         await set_state(tg, "direct_message", str(target))
@@ -838,10 +827,10 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("DELETE FROM blocks WHERE blocker=$1 AND blocked=$2",tg,int(data.split(":")[1]))
         await q.message.reply_text("رفع بلاک انجام شد.")
     elif data.startswith("like:"):
-        try:
-            other = int(data.split(":")[1])
-        except (ValueError, IndexError):
-            await q.message.reply_text("این گزینه معتبر نیست."); return
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        if not other:
+            await q.message.reply_text("این آیدی معتبر نیست یا پیدا نشد."); return
         if other == tg:
             await q.answer("نمی‌تونی خودت رو لایک کنی.", show_alert=True); return
         target = await p.fetchrow("SELECT tg_id FROM users WHERE tg_id=$1 AND alias IS NOT NULL AND hidden=false", other)
@@ -867,10 +856,10 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception: pass
             await q.answer("لایک ثبت شد ❤️")
     elif data.startswith("request:"):
-        try:
-            other=int(data.split(":")[1])
-        except (ValueError, IndexError):
-            await q.message.reply_text("این درخواست معتبر نیست."); return
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        if not other:
+            await q.message.reply_text("این آیدی معتبر نیست یا پیدا نشد."); return
         if other == tg:
             await q.message.reply_text("نمی‌تونی برای خودت درخواست بفرستی."); return
         target=await p.fetchrow("SELECT tg_id FROM users WHERE tg_id=$1 AND alias IS NOT NULL AND hidden=false",other)
@@ -941,10 +930,20 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await p.execute("INSERT INTO blocks(blocker,blocked) VALUES($1,$2) ON CONFLICT DO NOTHING",tg,item["sender"])
             await q.message.reply_text("فرستنده بلاک شد.")
     elif data.startswith("report:"):
-        await set_state(tg,data); await q.message.reply_text("دلیل گزارش رو کوتاه بنویس.")
+        person = await resolve_user_ref(data.split(":",1)[1])
+        if not person or person["tg_id"] == tg:
+            await q.message.reply_text("پروفایل برای گزارش پیدا نشد.")
+        else:
+            await set_state(tg, "report:" + str(person["tg_id"]))
+            await q.message.reply_text("دلیل گزارش رو کوتاه بنویس.")
     elif data.startswith("block:"):
-        other=int(data.split(":")[1]); await p.execute("INSERT INTO blocks(blocker,blocked) VALUES($1,$2) ON CONFLICT DO NOTHING",tg,other)
-        await q.message.reply_text("کاربر بلاک شد.")
+        person = await resolve_user_ref(data.split(":",1)[1])
+        other = person["tg_id"] if person else 0
+        if not other or other == tg:
+            await q.message.reply_text("این آیدی معتبر نیست.")
+        else:
+            await p.execute("INSERT INTO blocks(blocker,blocked) VALUES($1,$2) ON CONFLICT DO NOTHING",tg,other)
+            await q.message.reply_text("کاربر بلاک شد.")
     elif data == "socialhub": await social_hub(update,context)
     elif data == "gameshub": await games_hub(update,context)
     elif data == "leaderboard": await leaderboard(update,context)
