@@ -258,7 +258,7 @@ async def ensure_user(tg):
                     tg, secrets.token_urlsafe(9))
     await p.execute("UPDATE users SET online_at=now(), public_id=COALESCE(public_id,$2) WHERE tg_id=$1", tg, "HR"+secrets.token_hex(5).upper())
 
-async def send_home(update, text="به RAMURE خوش اومدی 🌙\nاینجا می‌تونی بدون نمایش آیدی و شماره، با آدم‌ها آشنا بشی."):
+async def send_home(update, text="🌙 به RAMURE خوش اومدی.\n\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\n\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\n\nآماده‌ای؟ 🖤"):
     target = update.effective_message
     await target.reply_text(text, reply_markup=HOME)
 
@@ -290,7 +290,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     u = await get_user(tg)
     if not u["alias"]:
-        await update.message.reply_text("به RAMURE خوش اومدی 🌙\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.")
+        await update.message.reply_text("🌙 به RAMURE خوش اومدی.\n\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\n\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\n\nبرای شروع، یه اسم مستعار انتخاب کن. 🖤")
         p = await db()
         await p.execute("UPDATE users SET state='set_alias' WHERE tg_id=$1", tg)
         return
