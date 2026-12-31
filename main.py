@@ -868,10 +868,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await p.execute("INSERT INTO likes(liker,liked) VALUES($1,$2) ON DUPLICATE KEY UPDATE liker=liker", tg, other)
             mutual=await p.fetchval("SELECT EXISTS(SELECT 1 FROM likes WHERE liker=$1 AND liked=$2)",other,tg)
             if mutual:
-                a,b=sorted((tg,other))
-                await p.execute("INSERT INTO friends(user1,user2) VALUES($1,$2) ON DUPLICATE KEY UPDATE user1=user1",a,b)
-                await q.message.reply_text("💚 مچ دوطرفه شد! شما به فهرست دوستان هم اضافه شدید.")
-                try: await context.bot.send_message(other,"💚 یک مچ دوطرفه جدید داری! از بخش دوستان RAMURE ببینش.")
+                await q.message.reply_text("💚 لایک دوطرفه شد! برای اضافه‌شدن به دوستان، از دکمه «افزودن به دوستان» درخواست بفرست.")
+                try: await context.bot.send_message(other,"💚 لایک شما دوطرفه شد؛ اگر مایلید از پروفایل هم درخواست دوستی بفرستید.")
                 except Exception: pass
             try: await context.bot.send_message(other,"🖤 یک نفر به پروفایلت علاقه نشون داده. هویتش تا وقتی علاقه دوطرفه نشه مخفی می‌مونه. برای دیدن آمار، بخش «ردپا» رو باز کن.")
             except Exception: pass
