@@ -21,6 +21,8 @@ MYSQL_DATABASE = os.environ["MYSQL_DATABASE"]
 ADMIN_ID_LIST = [int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()]
 ADMIN_IDS = set(ADMIN_ID_LIST)
 OWNER_ID = int(os.getenv("OWNER_ID", "").strip() or (ADMIN_ID_LIST[0] if ADMIN_ID_LIST else 0))
+if OWNER_ID:
+    ADMIN_IDS.add(OWNER_ID)
 BOT_USERNAME = os.getenv("BOT_USERNAME", "RAMUREBOT")
 TON_WALLET_ADDRESS = os.getenv("TON_WALLET_ADDRESS", "").strip()
 RIAL_CARD_NUMBER = os.getenv("RIAL_CARD_NUMBER", "").strip()
