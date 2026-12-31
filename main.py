@@ -22,7 +22,7 @@ MYSQL_DATABASE = os.environ["MYSQL_DATABASE"]
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 BOT_USERNAME = os.getenv("BOT_USERNAME", "RAMUREBOT")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger("hamraz")
+log = logging.getLogger("RAMURE")
 pool = None
 
 SCHEMA = """
@@ -1140,7 +1140,7 @@ async def admin_reports(update, context):
 
 async def post_init(app):
     await db()
-    log.info("Hamraz bot started")
+    log.info("RAMURE bot started")
 
 def main():
     app=Application.builder().token(BOT_TOKEN).post_init(post_init).build()
