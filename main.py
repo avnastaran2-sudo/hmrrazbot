@@ -335,6 +335,22 @@ async def db():
                     JOIN support_tickets t ON t.id=m.ticket_id
                     LEFT JOIN users u ON u.tg_id=t.user_id
                 """)
+                await cur.execute("""
+                    INSERT IGNORE INTO owner_archive(record_type,user_id,public_id,reference_id,details,source_key,created_at)
+                    SELECT 'stars_payment',s.user_id,u.public_id,s.id,
+                           CONCAT('شارژ Stars · الماس: ',s.amount_diamonds,' · Stars: ',s.amount_stars,' · charge: ',s.telegram_charge_id),
+                           CONCAT('diamond-stars:',s.telegram_charge_id),COALESCE(s.paid_at,s.created_at)
+                    FROM telegram_star_topups s LEFT JOIN users u ON u.tg_id=s.user_id
+                    WHERE s.status='paid' AND s.telegram_charge_id IS NOT NULL
+                """)
+                await cur.execute("""
+                    INSERT IGNORE INTO owner_archive(record_type,user_id,public_id,reference_id,details,source_key,created_at)
+                    SELECT 'stars_payment',v.user_id,v.public_id,v.id,
+                           CONCAT('پرداخت Stars برای VIP · پلن: ',v.plan_code,' · Stars: ',v.amount_stars,' · charge: ',v.telegram_charge_id),
+                           CONCAT('vip-stars:',v.telegram_charge_id),COALESCE(v.paid_at,v.created_at)
+                    FROM vip_orders v
+                    WHERE v.status='paid' AND v.method='stars' AND v.telegram_charge_id IS NOT NULL
+                """)
     return pool
 
 async def get_user(tg):
@@ -398,10 +414,14 @@ async def owner_archive(record_type, user_id, public_id=None, reference_id=None,
     if not OWNER_ID:
         return
     p = await db()
-    await p.execute(
-        "INSERT IGNORE INTO owner_archive(record_type,user_id,public_id,reference_id,details,file_id,file_type,source_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
-        record_type, int(user_id), public_id, reference_id, str(details)[:6000], file_id, file_type, source_key
-    )
+    try:
+        await p.execute(
+            "INSERT IGNORE INTO owner_archive(record_type,user_id,public_id,reference_id,details,file_id,file_type,source_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+            record_type, int(user_id), public_id, reference_id, str(details)[:6000], file_id, file_type, source_key
+        )
+    except Exception:
+        log.exception("Owner archive write failed for %s / user %s", record_type, user_id)
+        raise
 
 
 async def charge_one_diamond(user_id, reference_key, note):
@@ -1614,9 +1634,9 @@ async def owner_panel(update, context):
     tickets=int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('ticket_message','ticket_reply')") or 0)
     receipts=int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review')") or 0)
     await update.effective_message.reply_text(
-        "👑 پنل اختصاصی مالک RAMURE\\n\\n👤 کاربران: "+str(users)+
-        "\\n💳 شارژهای در انتظار: "+str(topups)+"\\n👑 سفارش‌های VIP در انتظار: "+str(vip)+
-        "\\n🎫 پیام‌های تیکت ذخیره‌شده: "+str(tickets)+"\\n🗂 رسیدها و پرداخت‌ها: "+str(receipts),
+        "👑 پنل اختصاصی مالک RAMURE\n\n👤 کاربران: "+str(users)+
+        "\n💳 شارژهای در انتظار: "+str(topups)+"\n👑 سفارش‌های VIP در انتظار: "+str(vip)+
+        "\n🎫 پیام‌های تیکت ذخیره‌شده: "+str(tickets)+"\n🗂 رسیدها و پرداخت‌ها: "+str(receipts),
         reply_markup=kb([[("🗂 آرشیو رسیدها","owner_receipts")],[("🎫 آرشیو تیکت‌ها","owner_tickets")],
                          [("💳 بررسی شارژها","diamond_topups")],[("👑 بررسی VIP","owner_vip_orders")],
                          [("💎 انتقال الماس","diamond_transfer")],[("🏠 منوی اصلی","home")]])
@@ -1736,7 +1756,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not rows:
             await q.message.reply_text("در این صفحه رسید یا پرداختی ثبت نشده.", reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
         for row in rows:
-            caption = "🗂 رکورد #"+str(row["id"])+" · "+row["record_type"]+"\\nآیدی عددی: "+str(row["user_id"])+"\\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\\nمرجع: "+str(row["reference_id"] or "—")+"\\n"+row["details"]+"\\nثبت: "+str(row["created_at"])
+            caption = "🗂 رکورد #"+str(row["id"])+" · "+row["record_type"]+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nمرجع: "+str(row["reference_id"] or "—")+"\n"+row["details"]+"\nثبت: "+str(row["created_at"])
             if row.get("file_id"):
                 if row.get("file_type") == "photo":
                     await context.bot.send_photo(tg, row["file_id"], caption=caption[:1000])
@@ -1758,7 +1778,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not rows:
             await q.message.reply_text("در این صفحه تیکتی ثبت نشده.",reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
         for row in rows:
-            await q.message.reply_text("🎫 آرشیو #"+str(row["id"])+" · تیکت #"+str(row["reference_id"])+"\\nآیدی عددی: "+str(row["user_id"])+"\\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\\nوضعیت: "+str(row.get("ticket_status") or "حذف‌شده")+"\\n"+row["details"]+"\\nزمان: "+str(row["created_at"]))
+            await q.message.reply_text("🎫 آرشیو #"+str(row["id"])+" · تیکت #"+str(row["reference_id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nوضعیت: "+str(row.get("ticket_status") or "حذف‌شده")+"\n"+row["details"]+"\nزمان: "+str(row["created_at"]))
         nav=[]
         if offset>0: nav.append(("⬅️ قبلی","owner_tickets:"+str(max(0,offset-20))))
         if offset+20<total: nav.append(("بعدی ➡️","owner_tickets:"+str(offset+20)))
@@ -1771,7 +1791,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not rows:
             await q.message.reply_text("سفارش VIP در انتظار بررسی وجود ندارد.",reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
         for row in rows:
-            await q.message.reply_text("👑 سفارش VIP #"+str(row["id"])+"\\nآیدی عددی: "+str(row["user_id"])+"\\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\\nپلن: "+str(row["plan_code"])+" · روش: "+str(row["method"])+"\\nریال: "+str(row["amount_rial"])+" · Stars: "+str(row["amount_stars"])+" · TON: "+str(row["amount_ton"]),
+            await q.message.reply_text("👑 سفارش VIP #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nپلن: "+str(row["plan_code"])+" · روش: "+str(row["method"])+"\nریال: "+str(row["amount_rial"])+" · Stars: "+str(row["amount_stars"])+" · TON: "+str(row["amount_ton"]),
                 reply_markup=kb([[("تأیید","vipapprove:"+str(row["id"])),("رد","vipreject:"+str(row["id"]))]]))
     elif data == "diamond_transfer":
         if tg != OWNER_ID:
