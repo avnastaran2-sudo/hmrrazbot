@@ -20,7 +20,7 @@ MYSQL_USER = os.environ["MYSQL_USER"]
 MYSQL_PASSWORD = os.environ["MYSQL_PASSWORD"]
 MYSQL_DATABASE = os.environ["MYSQL_DATABASE"]
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
-BOT_USERNAME = os.getenv("BOT_USERNAME", "hmrrazbot")
+BOT_USERNAME = os.getenv("BOT_USERNAME", "RAMUREBOT")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("hamraz")
 pool = None
