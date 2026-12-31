@@ -1286,6 +1286,11 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "profile_lookup":
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
         await update.message.reply_text("جست‌وجوی پروفایل با آیدی غیرفعاله؛ از بخش «پیدا کردن آدم‌ها» استفاده کن.", reply_markup=HOME)
+    elif state == "direct_message":
+        target = int(u["state_data"])
+        blocked = await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))", tg, target)
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        if blocked:
             await update.message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.", reply_markup=HOME)
         else:
             charged, vip_free = await charge_one_diamond(tg, "dm:"+secrets.token_urlsafe(18), "هزینه ارسال دایرکت در RAMUREgram")
@@ -1293,10 +1298,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.message.reply_text("برای ارسال دایرکت به ۱ الماس نیاز داری. از بخش «💎 موجودی» می‌تونی موجودی‌ات رو افزایش بدی یا VIP بخری.", reply_markup=HOME)
                 return
             direct_item = await p.fetchrow("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct') RETURNING id", target, tg, value[:3000])
-            sender = await get_user(tg)
             await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد."+(" به‌دلیل دسترسی ویژه یا VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."), reply_markup=HOME)
             try:
-                await context.bot.send_message(target, f"✉️ دایرکت جدید:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
+                await context.bot.send_message(target, f"✉️ دایرکت جدید:\\n\\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
                     reply_markup=kb([[("↩️ پاسخ", "replyin:"+str(direct_item["id"]))]]))
             except Exception:
                 log.warning("Could not deliver direct message to %s", target)
