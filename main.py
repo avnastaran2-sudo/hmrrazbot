@@ -140,6 +140,16 @@ CREATE TABLE IF NOT EXISTS diamond_referrals (
  FOREIGN KEY(referrer_id) REFERENCES users(tg_id) ON DELETE CASCADE,
  FOREIGN KEY(referred_id) REFERENCES users(tg_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS support_tickets (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'open',
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ INDEX support_user_idx(user_id,updated_at), FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS support_ticket_messages (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, ticket_id BIGINT NOT NULL, sender_id BIGINT NOT NULL,
+ sender_role VARCHAR(12) NOT NULL, body TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ INDEX support_messages_idx(ticket_id,id), FOREIGN KEY(ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS diamond_topups (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, public_id VARCHAR(16), method VARCHAR(10) NOT NULL,
  amount_diamonds BIGINT NOT NULL, amount_ton DECIMAL(20,8) NULL, amount_rial BIGINT NULL,
@@ -154,21 +164,27 @@ def kb(rows):
     return InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d) for t,d in row] for row in rows])
 
 HOME = ReplyKeyboardMarkup([
-    [KeyboardButton("👤 پروفایل من"), KeyboardButton("🔎 پیدا کردن آدم‌ها")],
-    [KeyboardButton("🆔 جستجوی آیدی")],
-    [KeyboardButton("💌 درخواست‌های چت"), KeyboardButton("📥 صندوق پیام")],
-    [KeyboardButton("🔗 لینک ناشناس من"), KeyboardButton("⚙️ تنظیمات")],
-    [KeyboardButton("👥 دوستان"), KeyboardButton("💚 درخواست‌های دوستی")],
-    [KeyboardButton("📜 تاریخچه چت")],
-    [KeyboardButton("🎲 چت تصادفی"), KeyboardButton("❓ سؤال روز")],
-    [KeyboardButton("💡 شروع مکالمه")],
-    [KeyboardButton("🖤 رازخانه"), KeyboardButton("📝 دیوار اجتماعی")],
-    [KeyboardButton("🎭 بازی‌ها"), KeyboardButton("🏆 امتیازها")],
-    [KeyboardButton("🕵️ ردپا"), KeyboardButton("💞 سازگاری")],
-    [KeyboardButton("💎 موجودی")],
-    [KeyboardButton("🕰 نامه آینده"), KeyboardButton("⏳ پیام محوشونده")],
-    [KeyboardButton("🛑 قطع گفتگو")]
+    [KeyboardButton("💎 موجودی"), KeyboardButton("💌 پیام ناشناس")],
+    [KeyboardButton("🌐 RAMUREgram"), KeyboardButton("👤 پروفایل من")],
+    [KeyboardButton("⚙️ تنظیمات"), KeyboardButton("🎫 پشتیبانی")],
+    [KeyboardButton("ℹ️ توضیحات")]
 ], resize_keyboard=True, is_persistent=True)
+ACTIVE_HOME = ReplyKeyboardMarkup([
+    [KeyboardButton("💎 موجودی"), KeyboardButton("💌 پیام ناشناس")],
+    [KeyboardButton("🌐 RAMUREgram"), KeyboardButton("👤 پروفایل من")],
+    [KeyboardButton("⚙️ تنظیمات"), KeyboardButton("🎫 پشتیبانی")],
+    [KeyboardButton("ℹ️ توضیحات")], [KeyboardButton("🛑 قطع مکالمه")]
+], resize_keyboard=True, is_persistent=True)
+RAMUREGRAM_MENU = kb([
+    [("💬 دایرکت","directinbox"),("💌 درخواست‌های چت","requests")],
+    [("📜 تاریخچه چت","history"),("👥 دوستان","friends")],
+    [("❓ سؤال روز","daily"),("🎲 چت تصادفی","random")],
+    [("💡 شروع مکالمه","starter"),("📝 دیوار اجتماعی","socialhub")],
+    [("🖤 رازخانه","confession"),("🏆 امتیازها","leaderboard")],
+    [("🎭 بازی‌ها","gameshub"),("💞 سازگاری","compat")],
+    [("🕵️ ردپا","footprint"),("⏳ پیام محوشونده","disappear")],
+    [("🕰 نامه آینده","capsule")], [("🏠 منوی اصلی","home")]
+])
 AGE_KB = ReplyKeyboardMarkup([[str(n) for n in range(i, min(i+5, 100))] for i in range(1, 100, 5)], resize_keyboard=True, is_persistent=True)
 GENDER_KB = ReplyKeyboardMarkup([[KeyboardButton("👩"), KeyboardButton("👨")]], resize_keyboard=True, one_time_keyboard=True)
 LOC_KB = ReplyKeyboardMarkup([[KeyboardButton("📍 ارسال موقعیت", request_location=True)], [KeyboardButton("رد")]], resize_keyboard=True, one_time_keyboard=True)
@@ -597,6 +613,16 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not state:
         menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "💚 درخواست‌های دوستی": friend_requests_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "💎 موجودی": diamonds_menu, "🛑 قطع گفتگو": end_chat}
+        if value == "🌐 RAMUREgram":
+            await update.effective_message.reply_text("🌐 RAMUREgram\nارتباط، گفتگو و سرگرمی در یک فضا.", reply_markup=RAMUREGRAM_MENU); return
+        if value == "💌 پیام ناشناس":
+            await mylink(update, context); return
+        if value == "💬 دایرکت":
+            await direct_inbox_menu(update, context); return
+        if value == "🎫 پشتیبانی":
+            await support_menu(update, context); return
+        if value == "ℹ️ توضیحات":
+            await bot_description(update, context); return
         if value in menu:
             context.user_data["skip_relay"] = True
             await menu[value](update, context)
@@ -804,8 +830,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await p.execute("UPDATE inbox SET status='replied' WHERE id=$1", inbox_id)
             await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
-            await context.bot.send_message(item["sender"], f"✉️ پاسخ ناشناس:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
-            await update.message.reply_text("پاسخت به‌صورت ناشناس فرستاده شد.", reply_markup=HOME)
+            if item.get("kind") == "direct":
+                responder = await get_user(tg)
+                await context.bot.send_message(item["sender"], f"✉️ پاسخ از @{esc(responder.get('public_id') or '—')}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
+                await update.message.reply_text("پاسخت در دایرکت ارسال شد.", reply_markup=HOME)
+            else:
+                await context.bot.send_message(item["sender"], f"💌 پاسخ ناشناس:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
+                await update.message.reply_text("پاسخت به‌صورت ناشناس فرستاده شد.", reply_markup=HOME)
     elif state.startswith("report:"):
         reported = int(state.split(":")[1])
         await p.execute("INSERT INTO reports(reporter,reported,reason) VALUES($1,$2,$3)", tg, reported, value[:500])
@@ -900,12 +931,20 @@ async def requests_menu(update, context):
 
 async def inbox_menu(update, context):
     tg=update.effective_user.id; p=await db()
-    rows=await p.fetch("SELECT id,body,status,created_at FROM inbox WHERE owner=$1 ORDER BY id DESC LIMIT 15",tg)
+    rows=await p.fetch("SELECT id,body,status,created_at FROM inbox WHERE owner=$1 AND kind='anonymous' ORDER BY id DESC LIMIT 30",tg)
     if not rows:
         await update.effective_message.reply_text("صندوقت خالیه.",reply_markup=HOME); return
     for r in rows:
         await update.effective_message.reply_text(f"💌 {esc(r['body'][:700])}\nوضعیت: {r['status']}",parse_mode=ParseMode.HTML,
             reply_markup=kb([[("پاسخ","replyin:"+str(r['id']))]]))
+
+async def direct_inbox_menu(update, context):
+    tg=update.effective_user.id; p=await db()
+    rows=await p.fetch("SELECT i.id,i.body,i.status,u.public_id FROM inbox i JOIN users u ON u.tg_id=i.sender WHERE i.owner=$1 AND i.kind='direct' ORDER BY i.id DESC LIMIT 30",tg)
+    if not rows:
+        await update.effective_message.reply_text("دایرکتت خالیه؛ پیام‌های مستقیم اینجا ذخیره می‌شن.",reply_markup=RAMUREGRAM_MENU); return
+    for r in rows:
+        await update.effective_message.reply_text(f"✉️ از @{esc(r['public_id'] or '—')}\n{esc(r['body'][:700])}\nوضعیت: {esc(r['status'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ","replyin:"+str(r['id']))]]))
 
 async def mylink(update, context):
     tg=update.effective_user.id; u=await get_user(tg)
@@ -913,6 +952,19 @@ async def mylink(update, context):
         await update.effective_message.reply_text("اول پروفایلت رو کامل کن."); return
     link=f"https://t.me/{BOT_USERNAME}?start={u['link_token']}"
     await update.effective_message.reply_text("🔗 لینک ناشناس تو:\n"+link+"\n\nهرکس بازش کنه می‌تونه بدون نمایش هویتش برات پیام بذاره.")
+
+async def support_menu(update, context):
+    tg=update.effective_user.id; p=await db()
+    rows=await p.fetch("SELECT id,status FROM support_tickets WHERE user_id=$1 ORDER BY id DESC LIMIT 10",tg)
+    buttons=[[("✉️ ارسال تیکت جدید","support_new")]]
+    for r in rows:
+        buttons.append([("تیکت #"+str(r["id"])+" · "+("پاسخ داده شد" if r["status"]=="answered" else "در انتظار پاسخ"),"supportuser:"+str(r["id"]))])
+    buttons.append([("🏠 منوی اصلی","home")])
+    await update.effective_message.reply_text("🎫 پشتیبانی RAMURE\nتیکت‌ها و پاسخ‌هایت در همین بخش باقی می‌مانند.",reply_markup=kb(buttons))
+
+async def bot_description(update, context):
+    text=("🌿 راهنمای RAMURE\n\n💎 موجودی: مشاهده الماس، هدیه شروع، دعوت دوستان و ثبت درخواست شارژ TON یا ریالی.\n\n💌 پیام ناشناس: لینک اختصاصی بساز؛ پیام‌ها و پاسخ‌ها بدون نمایش هویت فرستنده ردوبدل می‌شوند.\n\n🌐 RAMUREgram: دایرکت با شناسه عمومی، درخواست چت، چت تصادفی، دوستان، تاریخچه، سؤال روز، شروع مکالمه، دیوار اجتماعی، رازخانه، بازی‌ها، سازگاری، ردپا، پیام محوشونده و نامه آینده.\n\n👤 پروفایل من: مشاهده و ویرایش اطلاعات.\n\n⚙️ تنظیمات: کنترل حریم خصوصی، نمایش پروفایل و موقعیت.\n\n🎫 پشتیبانی: ارسال و پیگیری درخواست‌ها.")
+    await update.effective_message.reply_text(text,reply_markup=HOME)
 
 async def settings(update, context):
     await update.effective_message.reply_text("⚙️ تنظیمات حریم خصوصی",reply_markup=kb([
@@ -1154,6 +1206,13 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await requests_menu(update,context)
     elif data=="inbox":
         await inbox_menu(update,context)
+    elif data=="directinbox":
+        await direct_inbox_menu(update,context)
+    elif data=="confession":
+        await confession_board(update,context)
+    elif data=="support_menu":
+        await support_menu(update,context)
+
     elif data=="mylink":
         await mylink(update,context)
     elif data=="settings":
@@ -1578,33 +1637,3 @@ async def admin_reports(update, context):
     p=await db()
     rows=await p.fetch("SELECT * FROM reports ORDER BY id DESC LIMIT 20")
     post_rows=await p.fetch("SELECT * FROM social_post_reports ORDER BY id DESC LIMIT 20")
-    if not rows and not post_rows: await update.message.reply_text("گزارشی وجود نداره."); return
-    for r in rows:
-        await update.message.reply_text(f"گزارش کاربر #{r['id']} | گزارش‌دهنده: {r['reporter']} | کاربر: {r['reported']}\n{esc(r['reason'])}")
-    for r in post_rows:
-        post=await p.fetchrow("SELECT category,body FROM social_posts WHERE id=$1",r["post_id"])
-        if post:
-            await update.message.reply_text(f"گزارش مطلب #{r['id']} | پست: {r['post_id']} | گزارش‌دهنده: {r['reporter']}\nبخش: {esc(post['category'])}\n{esc(post['body'][:700])}")
-
-async def post_init(app):
-    await db()
-    log.info("RAMURE bot started")
-
-def main():
-    app=Application.builder().token(BOT_TOKEN).post_init(post_init).build()
-    app.add_handler(CommandHandler("start",start))
-    app.add_handler(CommandHandler("profile",profile))
-    app.add_handler(CommandHandler("end",end_chat))
-    app.add_handler(CommandHandler("reports",admin_reports))
-    app.add_handler(CommandHandler("admin",admin_panel))
-    app.add_handler(CommandHandler("myid",myid))
-    app.add_handler(CallbackQueryHandler(callback))
-    app.add_handler(MessageHandler(filters.LOCATION & ~filters.COMMAND,on_location))
-    app.add_handler(MessageHandler(filters.PHOTO & ~filters.COMMAND,on_photo))
-    app.add_handler(MessageHandler(filters.Document.ALL & ~filters.COMMAND,on_document))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,on_text))
-    app.add_handler(MessageHandler(~filters.COMMAND,relay),group=1)
-    app.run_polling(drop_pending_updates=True)
-
-if __name__=="__main__":
-    main()
