@@ -164,6 +164,13 @@ CREATE TABLE IF NOT EXISTS diamond_topups (
  admin_id BIGINT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, reviewed_at DATETIME NULL,
  INDEX diamond_topups_status_idx(status,created_at), FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS owner_archive (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, record_type VARCHAR(32) NOT NULL,
+ user_id BIGINT NOT NULL, public_id VARCHAR(16) NULL, reference_id BIGINT NULL,
+ details TEXT NOT NULL, file_id TEXT NULL, file_type VARCHAR(16) NULL,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ INDEX owner_archive_type_idx(record_type,id), INDEX owner_archive_user_idx(user_id,id)
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS vip_orders (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, public_id VARCHAR(16), plan_code VARCHAR(12) NOT NULL,
  months INT NOT NULL, amount_rial BIGINT NOT NULL, amount_stars INT NOT NULL, amount_ton DECIMAL(20,8) NOT NULL,
@@ -357,6 +364,16 @@ async def vip_menu(update, context):
     )
 
 
+async def owner_archive(record_type, user_id, public_id=None, reference_id=None, details="", file_id=None, file_type=None):
+    if not OWNER_ID:
+        return
+    p = await db()
+    await p.execute(
+        "INSERT INTO owner_archive(record_type,user_id,public_id,reference_id,details,file_id,file_type) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        record_type, int(user_id), public_id, reference_id, str(details)[:6000], file_id, file_type
+    )
+
+
 async def charge_one_diamond(user_id, reference_key, note):
     p = await db()
     async with p.raw.acquire() as conn:
@@ -368,6 +385,9 @@ async def charge_one_diamond(user_id, reference_key, note):
                 if not user:
                     await conn.rollback()
                     return False, False
+                if OWNER_ID and int(user_id) == int(OWNER_ID):
+                    await conn.commit()
+                    return True, True
                 if user.get("vip_until") and user["vip_until"] > datetime.now():
                     await conn.commit()
                     return True, True
@@ -423,6 +443,10 @@ async def save_vip_receipt(update, context, receipt_file_id, receipt_type):
         await update.effective_message.reply_text("این سفارش VIP پیدا نشد یا قبلاً بررسی شده.", reply_markup=HOME)
         return True
     await p.execute("UPDATE vip_orders SET receipt_file_id=$2,receipt_type=$3 WHERE id=$1", order_id, receipt_file_id, receipt_type)
+    await owner_archive("vip_receipt", tg, u.get("public_id"), order_id,
+                        "رسید VIP · روش: "+str(order.get("method"))+" · پلن: "+str(order.get("plan_code"))+
+                        " · مبلغ ریالی: "+str(order.get("amount_rial"))+" · Stars: "+str(order.get("amount_stars"))+
+                        " · TON: "+str(order.get("amount_ton")), receipt_file_id, receipt_type)
     await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
     plan = VIP_PLANS[order["plan_code"]]
     amount = format(int(order["amount_rial"]), ",") + " ریال" if order["method"] == "rial" else str(order["amount_ton"]) + " TON"
@@ -532,6 +556,8 @@ async def handle_successful_star_payment(update: Update, context: ContextTypes.D
                 log.exception("VIP Stars payment fulfillment failed for user %s", tg)
                 await message.reply_text("پرداخت دریافت شد، اما فعال‌سازی VIP با خطا روبه‌رو شد؛ رسید پرداخت محفوظ است و با پشتیبانی تماس بگیر.")
                 return
+        await owner_archive("stars_payment", tg, (await get_user(tg) or {}).get("public_id"), None,
+                             "پرداخت Stars برای VIP · مقدار: "+str(payment.total_amount)+" · charge: "+str(payment.telegram_payment_charge_id))
         await message.reply_text("👑 اشتراک RAMURE VIP با موفقیت فعال شد.\nتمام امکانات الماسی تا پایان اعتبار اشتراک بدون کسر الماس در دسترس توست.", reply_markup=HOME)
         return
     async with p.raw.acquire() as conn:
@@ -737,6 +763,9 @@ async def save_topup_receipt(update, context, receipt_file_id, receipt_type):
         tg, u.get("public_id"), method, amount, ton, rial, receipt_file_id, receipt_type
     )
     await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+    await owner_archive("diamond_receipt", tg, u.get("public_id"), order["id"],
+                        "شارژ الماس · روش: "+method+" · تعداد: "+str(amount)+
+                        " · ریال: "+str(rial)+" · TON: "+str(ton), receipt_file_id, receipt_type)
     expected = format(rial, ",")+" ریال" if method == "rial" else fmt_ton(ton)+" TON"
     await update.effective_message.reply_text(
         "رسیدت ثبت شد.\nدرخواست #"+str(order["id"])+
@@ -1237,6 +1266,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "support_new":
         ticket=await p.fetchrow("INSERT INTO support_tickets(user_id) VALUES($1) RETURNING id",tg)
         await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3)",ticket["id"],tg,value[:3000])
+        await owner_archive("ticket_message", tg, u.get("public_id"), ticket["id"], "تیکت جدید · "+value[:3000])
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
         me=await get_user(tg)
         await update.message.reply_text("تیکت پشتیبانی #"+str(ticket["id"])+" ثبت شد؛ پاسخ‌ها در همین بخش می‌مونن.",reply_markup=HOME)
@@ -1253,6 +1283,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ticket=await p.fetchrow("SELECT * FROM support_tickets WHERE id=$1",tid)
         if ticket:
             await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'admin',$3)",tid,tg,value[:3000])
+            ticket_user = await get_user(ticket["user_id"])
+            await owner_archive("ticket_reply", ticket["user_id"], (ticket_user or {}).get("public_id"), tid, "پاسخ مدیر: "+value[:3000])
             await p.execute("UPDATE support_tickets SET status='answered' WHERE id=$1",tid)
             await context.bot.send_message(ticket["user_id"],f"🎫 پاسخ پشتیبانی تیکت #{tid}:\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ ادامه تیکت","supportuser:"+str(tid))]]))
             await update.message.reply_text("پاسخ برای کاربر ارسال شد؛ هویت مدیر نمایش داده نشد.",reply_markup=HOME)
@@ -1260,7 +1292,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         tid=int(state.split(":")[1])
         ticket=await p.fetchrow("SELECT * FROM support_tickets WHERE id=$1 AND user_id=$2",tid,tg)
         if ticket:
-            await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3)",tid,value[:3000])
+            await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3)",tid,tg,value[:3000])
+            await owner_archive("ticket_message", tg, me.get("public_id"), tid, "ادامه تیکت: "+value[:3000])
             await p.execute("UPDATE support_tickets SET status='open' WHERE id=$1",tid)
             me=await get_user(tg)
             for aid in ADMIN_IDS:
@@ -1547,6 +1580,7 @@ async def admin_panel(update, context):
     buttons = [[("درخواست‌های تأیید","admin_verifications")]]
     if tg == OWNER_ID:
         buttons.append([("💎 درخواست‌های شارژ","diamond_topups"),("💎 انتقال موجودی","diamond_transfer")])
+        buttons.append([("🗂 آرشیو رسیدها و پرداخت‌ها","owner_receipts"),("🎫 آرشیو همه تیکت‌ها","owner_tickets")])
     await update.effective_message.reply_text(f"🛠 پنل مدیریت RAMURE\n👤 کاربران: {users}\n🟢 فعال در ۵ دقیقه اخیر: {active}\n💬 چت‌های فعال: {chats}\n🚩 گزارش‌ها: {reports}",reply_markup=kb(buttons))
     for v in pending:
         await update.effective_message.reply_text(f"☑️ {esc(v['alias'])} | @{esc(v['public_id'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("تأیید","verifyok:"+str(v["id"]))]]))
@@ -1630,6 +1664,29 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "topup:stars":
         await set_state(tg, "diamond_amount_stars")
         await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). هر الماس = ۱ استارز؛ فاکتور پرداخت تلگرام برات ارسال می‌شه.", reply_markup=ReplyKeyboardRemove())
+    elif data == "owner_receipts":
+        if tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
+        rows = await p.fetch("SELECT * FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_approved','vip_approved') ORDER BY id DESC LIMIT 25")
+        if not rows:
+            await q.message.reply_text("هنوز رسید یا پرداختی در آرشیو ثبت نشده."); return
+        for row in rows:
+            caption = "🗂 رکورد #"+str(row["id"])+" · "+row["record_type"]+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nمرجع: "+str(row["reference_id"] or "—")+"\n"+row["details"]+"\nثبت: "+str(row["created_at"])
+            if row.get("file_id"):
+                if row.get("file_type") == "photo":
+                    await context.bot.send_photo(tg, row["file_id"], caption=caption[:1000])
+                else:
+                    await context.bot.send_document(tg, row["file_id"], caption=caption[:1000])
+            else:
+                await context.bot.send_message(tg, caption)
+    elif data == "owner_tickets":
+        if tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
+        rows = await p.fetch("SELECT * FROM owner_archive WHERE record_type IN ('ticket_message','ticket_reply') ORDER BY id DESC LIMIT 40")
+        if not rows:
+            await q.message.reply_text("هنوز تیکتی در آرشیو ثبت نشده."); return
+        for row in rows:
+            await q.message.reply_text("🎫 آرشیو #"+str(row["id"])+" · تیکت #"+str(row["reference_id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\n"+row["details"]+"\nزمان: "+str(row["created_at"]))
     elif data == "diamond_transfer":
         if tg != OWNER_ID:
             await q.message.reply_text("فقط مالک اجازه انتقال موجودی داره.")
