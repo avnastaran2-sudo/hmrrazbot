@@ -18,8 +18,32 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
       - name: Check Python syntax
         run: python -m py_compile main.py
+      - name: Runtime import and business-logic smoke test
+        env:
+          BOT_TOKEN: "123456:ci-test-token"
+          MYSQL_HOST: "127.0.0.1"
+          MYSQL_USER: "ci"
+          MYSQL_PASSWORD: "ci"
+          MYSQL_DATABASE: "ci"
+          OWNER_ID: "987654321"
+        run: |
+          python - <<'PY'
+          from decimal import Decimal
+          import main
+          assert main.OWNER_ID == 987654321
+          assert main.OWNER_ID in main.ADMIN_IDS
+          assert main.rial_price(30) == 420000
+          assert main.ton_price(160) == Decimal("1")
+          assert {"m1", "m3", "m6", "m10", "y1"} == set(main.VIP_PLANS)
+          assert callable(main.owner_panel) and callable(main.owner_archive)
+          print("RAMURE import and smoke tests passed")
+          PY
       - name: Build ZIP
         run: |
           zip -r RAMURE-bot.zip . \
