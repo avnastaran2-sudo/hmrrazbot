@@ -1692,3 +1692,30 @@ async def admin_reports(update, context):
     p=await db()
     rows=await p.fetch("SELECT * FROM reports ORDER BY id DESC LIMIT 20")
     post_rows=await p.fetch("SELECT * FROM social_post_reports ORDER BY id DESC LIMIT 20")
+
+
+async def _ramure_post_init(application: Application):
+    # Initialize MariaDB schema and migrations before polling starts.
+    await db()
+    log.info("RAMURE bot initialized; polling is starting")
+
+
+def main():
+    application = Application.builder().token(BOT_TOKEN).post_init(_ramure_post_init).build()
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("myid", myid))
+    application.add_handler(CommandHandler("profile", profile))
+    application.add_handler(CallbackQueryHandler(callback))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text), group=0)
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, relay), group=1)
+    application.add_handler(MessageHandler(filters.LOCATION, on_location), group=0)
+    application.add_handler(MessageHandler(filters.PHOTO, on_photo), group=0)
+    application.add_handler(MessageHandler(filters.PHOTO, relay), group=1)
+    application.add_handler(MessageHandler(filters.Document.ALL, on_document), group=0)
+    application.add_handler(MessageHandler(filters.Document.ALL, relay), group=1)
+    application.add_handler(MessageHandler(filters.VOICE | filters.VIDEO | filters.AUDIO | filters.Sticker.ALL, relay), group=1)
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
