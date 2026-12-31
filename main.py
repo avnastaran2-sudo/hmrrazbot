@@ -539,7 +539,7 @@ async def save_vip_receipt(update, context, receipt_file_id, receipt_type):
     await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
     plan = VIP_PLANS[order["plan_code"]]
     amount = format(int(order["amount_rial"]), ",") + " ریال" if order["method"] == "rial" else str(order["amount_ton"]) + " TON"
-    caption = ("👑 سفارش RAMURE VIP #"+str(order_id)+"\nکاربر: "+str(tg)+"\nشناسه: @"+str(order["public_id"] or "—")+
+    caption = ("👑 سفارش RAMURE VIP #"+str(order_id)+"\nکاربر: "+str(tg)+"\nشناسه: /"+str(order["public_id"] or "—")+
                "\nپلن: "+plan["title"]+"\nمبلغ: "+amount+"\nوضعیت: در انتظار تأیید رسید")
     markup = kb([[("✅ تأیید و فعال‌سازی VIP", "vipapprove:"+str(order_id)), ("❌ رد", "vipreject:"+str(order_id))]])
     if OWNER_ID:
@@ -869,7 +869,7 @@ async def save_topup_receipt(update, context, receipt_file_id, receipt_type):
     caption = (
         "💎 درخواست شارژ الماس #"+str(order["id"])+"\n"+
         "روش: "+("ریالی" if method == "rial" else "TON")+"\n"+
-        "کاربر عددی: "+str(tg)+"\nشناسه RAMURE: @"+str(u.get("public_id") or "—")+
+        "کاربر عددی: "+str(tg)+"\nشناسه RAMURE: /"+str(u.get("public_id") or "—")+
         "\nتعداد: "+str(amount)+" الماس\nمبلغ محاسبه‌شده: "+expected+
         "\nوضعیت: در انتظار بررسی رسید"
     )
@@ -943,7 +943,7 @@ async def profile_text(tg):
     if not u or not u["alias"]:
         return "هنوز پروفایلت کامل نیست."
     return (f"👤 <b>{esc(u['alias'])}</b>\n"
-            f"🆔 شناسه RAMURE: <code>@{esc(u.get('public_id') or 'در حال ساخت')}</code>\n"
+            f"🆔 شناسه RAMURE: <code>/{esc(u.get('public_id') or 'در حال ساخت')}</code>\n"
             f"🎂 سن: {u['age'] or 'ثبت نشده'}\n"
             f"📍 شهر: {esc(u['city'] or 'ثبت نشده')}\n"
             f"📝 درباره من: {esc(u['bio'] or '—')}\n"
@@ -955,7 +955,7 @@ async def profile_text(tg):
             f"🏅 نشان: {'☑️ تأییدشده' if u.get('verified') else '🌱 عضو RAMURE'}")
 async def resolve_user_ref(value):
     """Resolve a public RAMURE ID; numeric IDs remain supported for old buttons."""
-    value = str(value or "").strip().lstrip("@").strip()
+    value = str(value or "").strip().lstrip("@/").strip()
     if value.isdigit():
         return await get_user(int(value))
     if not re.fullmatch(r"(?i)HR[A-Z0-9]{4,14}", value):
@@ -1195,7 +1195,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("شناسه حروفی RAMURE یا آیدی عددی تلگرام کاربر رو وارد کن.")
             return
         await p.execute("UPDATE users SET state='owner_transfer_amount',state_data=$2 WHERE tg_id=$1", tg, str(target["tg_id"]))
-        await update.message.reply_text("کاربر انتخاب شد.\nآیدی عددی: "+str(target["tg_id"])+"\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\nحالا تعداد الماس رو وارد کن.")
+        await update.message.reply_text("کاربر انتخاب شد.\nآیدی عددی: "+str(target["tg_id"])+"\nشناسه RAMURE: /"+str(target.get("public_id") or "—")+"\nحالا تعداد الماس رو وارد کن.")
     elif state == "owner_transfer_amount":
         if tg != OWNER_ID:
             await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
@@ -1223,7 +1223,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("UPDATE users SET state='owner_transfer_confirm',state_data=$2 WHERE tg_id=$1",
                         tg, str(target_id)+":"+str(amount))
         await update.message.reply_text(
-            "🔎 تأیید انتقال موجودی\n\nگیرنده: @"+str(target.get("public_id") or "—")+
+            "🔎 تأیید انتقال موجودی\n\nگیرنده: /"+str(target.get("public_id") or "—")+
             "\nآیدی عددی: "+str(target_id)+"\nمقدار انتقال: "+str(amount)+" الماس\n\nانتقال انجام بشه؟",
             reply_markup=kb([[("✅ انتقال","owner_transfer_confirm")],[("لغو","owner_transfer_cancel")]])
         )
@@ -1324,7 +1324,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
         await update.message.reply_text(f"نامه‌ات ثبت شد و حدود {days} روز دیگه، وقتی به RAMURE برگردی بهت تحویل داده می‌شه. 🕰",reply_markup=HOME)
     elif state == "compat_target":
-        target=await p.fetchrow("SELECT * FROM users WHERE UPPER(public_id)=UPPER($1) AND alias IS NOT NULL AND hidden=0",value[:16])
+        target=await p.fetchrow("SELECT * FROM users WHERE UPPER(public_id)=UPPER($1) AND alias IS NOT NULL AND hidden=0",value.strip().lstrip("@/")[:16])
         await p.execute("UPDATE users SET state='' WHERE tg_id=$1",tg)
         if target and await p.fetchval("SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",tg,target["tg_id"]): target=None
         if not target or target["tg_id"]==tg:
@@ -1397,7 +1397,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("تیکت پشتیبانی #"+str(ticket["id"])+" ثبت شد؛ پاسخ‌ها در همین بخش می‌مونن.",reply_markup=HOME)
         for aid in ADMIN_IDS:
             try:
-                await context.bot.send_message(aid,f"🎫 تیکت جدید #{ticket['id']}\nآیدی عددی: {tg}\nشناسه RAMURE: @{esc(me.get('public_id') or '—')}\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ به تیکت","supportreply:"+str(ticket["id"]))]]))
+                await context.bot.send_message(aid,f"🎫 تیکت جدید #{ticket['id']}\nآیدی عددی: {tg}\nشناسه RAMURE: /{esc(me.get('public_id') or '—')}\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ به تیکت","supportreply:"+str(ticket["id"]))]]))
             except Exception:
                 log.warning("support notify failed for %s",aid)
     elif state.startswith("support_admin_reply:"):
@@ -1424,7 +1424,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             me=await get_user(tg)
             for aid in ADMIN_IDS:
                 try:
-                    await context.bot.send_message(aid,f"🎫 پیام جدید تیکت #{tid}\nآیدی عددی: {tg}\nشناسه RAMURE: @{esc(me.get('public_id') or '—')}\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ به تیکت","supportreply:"+str(tid))]]))
+                    await context.bot.send_message(aid,f"🎫 پیام جدید تیکت #{tid}\nآیدی عددی: {tg}\nشناسه RAMURE: /{esc(me.get('public_id') or '—')}\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ به تیکت","supportreply:"+str(tid))]]))
                 except Exception:
                     pass
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
@@ -1739,7 +1739,7 @@ async def admin_panel(update, context):
         buttons.append([("🗂 آرشیو رسیدها و پرداخت‌ها","owner_receipts"),("🎫 آرشیو همه تیکت‌ها","owner_tickets")])
     await update.effective_message.reply_text(f"🛠 پنل مدیریت RAMURE\n👤 کاربران: {users}\n🟢 فعال در ۵ دقیقه اخیر: {active}\n💬 چت‌های فعال: {chats}\n🚩 گزارش‌ها: {reports}",reply_markup=kb(buttons))
     for v in pending:
-        await update.effective_message.reply_text(f"☑️ {esc(v['alias'])} | @{esc(v['public_id'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("تأیید","verifyok:"+str(v["id"]))]]))
+        await update.effective_message.reply_text(f"☑️ {esc(v['alias'])} | /{esc(v['public_id'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("تأیید","verifyok:"+str(v["id"]))]]))
 
 async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q=update.callback_query; await q.answer()
@@ -1855,7 +1855,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for row_index, row in enumerate(rows):
             if row_index:
                 await asyncio.sleep(1.05)
-            caption = "🗂 رکورد #"+str(row["id"])+" · "+row["record_type"]+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nمرجع: "+str(row["reference_id"] or "—")+"\n"+row["details"]+"\nثبت: "+str(row["created_at"])
+            caption = "🗂 رکورد #"+str(row["id"])+" · "+row["record_type"]+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: /"+str(row["public_id"] or "—")+"\nمرجع: "+str(row["reference_id"] or "—")+"\n"+row["details"]+"\nثبت: "+str(row["created_at"])
             if row.get("file_id"):
                 if row.get("file_type") == "photo":
                     await context.bot.send_photo(tg, row["file_id"], caption=caption[:1000])
@@ -1880,7 +1880,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for row_index, row in enumerate(rows):
             if row_index:
                 await asyncio.sleep(1.05)
-            await q.message.reply_text("🎫 آرشیو #"+str(row["id"])+" · تیکت #"+str(row["reference_id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nوضعیت: "+str(row.get("ticket_status") or "حذف‌شده")+"\n"+row["details"]+"\nزمان: "+str(row["created_at"]))
+            await q.message.reply_text("🎫 آرشیو #"+str(row["id"])+" · تیکت #"+str(row["reference_id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: /"+str(row["public_id"] or "—")+"\nوضعیت: "+str(row.get("ticket_status") or "حذف‌شده")+"\n"+row["details"]+"\nزمان: "+str(row["created_at"]))
         nav=[]
         if offset>0: nav.append(("⬅️ قبلی","owner_tickets:"+str(max(0,offset-5))))
         if offset+5<total: nav.append(("بعدی ➡️","owner_tickets:"+str(offset+5)))
@@ -1897,7 +1897,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("سفارش VIP در این صفحه وجود ندارد.",reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
         for row_index,row in enumerate(rows):
             if row_index: await asyncio.sleep(1.05)
-            await q.message.reply_text("👑 سفارش VIP #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nپلن: "+str(row["plan_code"])+" · روش: "+str(row["method"])+"\nریال: "+str(row["amount_rial"])+" · Stars: "+str(row["amount_stars"])+" · TON: "+str(row["amount_ton"]),
+            await q.message.reply_text("👑 سفارش VIP #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: /"+str(row["public_id"] or "—")+"\nپلن: "+str(row["plan_code"])+" · روش: "+str(row["method"])+"\nریال: "+str(row["amount_rial"])+" · Stars: "+str(row["amount_stars"])+" · TON: "+str(row["amount_ton"]),
                 reply_markup=kb([[("تأیید","vipapprove:"+str(row["id"])),("رد","vipreject:"+str(row["id"]))]]))
         nav=[]
         if offset>0: nav.append(("⬅️ قبلی","owner_vip_orders:"+str(max(0,offset-5))))
@@ -1948,11 +1948,11 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         balance = await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", target_id)
         await owner_archive("diamond_transfer", target_id, target.get("public_id"), None,
             "انتقال الماس توسط مالک · مالک عددی: "+str(tg)+" · گیرنده عددی: "+str(target_id)+
-            " · شناسه RAMURE گیرنده: @"+str(target.get("public_id") or "—")+
+            " · شناسه RAMURE گیرنده: /"+str(target.get("public_id") or "—")+
             " · تعداد: "+str(amount)+" · موجودی پس از انتقال: "+str(balance),
             source_key="owner-transfer:"+transfer_ref)
         await q.message.reply_text(str(amount)+" الماس به موجودی کاربر اضافه شد.\nآیدی عددی: "+str(target_id)+
-            "\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\nموجودی فعلی: "+str(balance), reply_markup=HOME)
+            "\nشناسه RAMURE: /"+str(target.get("public_id") or "—")+"\nموجودی فعلی: "+str(balance), reply_markup=HOME)
         try:
             await context.bot.send_message(target_id, "💎 "+str(amount)+" الماس از طرف مالک به حسابت اضافه شد.")
         except Exception:
@@ -1970,7 +1970,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             expected=format(row["amount_rial"],",")+" ریال" if row["method"]=="rial" else fmt_ton(row["amount_ton"])+" TON"
             await q.message.reply_text(
                 "درخواست #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+
-                "\nشناسه RAMURE: @"+str(row["public_id"] or "—")+"\nتعداد: "+str(row["amount_diamonds"])+
+                "\nشناسه RAMURE: /"+str(row["public_id"] or "—")+"\nتعداد: "+str(row["amount_diamonds"])+
                 " الماس\nمبلغ محاسبه‌شده: "+expected+
                 "\nرسید در آرشیو رسیدها یا پیام ارسال‌شده به مالک قابل مشاهده است.",
                 reply_markup=kb([[("تأیید","topupapprove:"+str(row["id"])),("رد","topupreject:"+str(row["id"]))]])
