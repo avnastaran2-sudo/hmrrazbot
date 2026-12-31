@@ -351,10 +351,43 @@ async def vip_menu(update, context):
             [("👑 ۱ ساله", "vipplan:y1")],
             [("↩️ بازگشت به موجودی", "diamonds")]]
     await update.effective_message.reply_text(
-        "👑 RAMURE VIP\\n\\n" + status +
-        "\\n\\nبا خرید VIP در مدت اعتبار اشتراک، تمام امکانات الماسی رامور بدون کسر الماس در دسترس تو قرار می‌گیره.\\n\\nمدت‌های اشتراک رو انتخاب کن:",
+        "👑 RAMURE VIP\n\n" + status +
+        "\n\nبا خرید VIP در مدت اعتبار اشتراک، تمام امکانات الماسی رامور بدون کسر الماس در دسترس تو قرار می‌گیره.\n\nمدت‌های اشتراک رو انتخاب کن:",
         reply_markup=kb(rows)
     )
+
+
+async def charge_one_diamond(user_id, reference_key, note):
+    p = await db()
+    async with p.raw.acquire() as conn:
+        await conn.begin()
+        try:
+            async with conn.cursor(DictCursor) as cur:
+                await cur.execute("SELECT diamonds,vip_until FROM users WHERE tg_id=%s FOR UPDATE", (user_id,))
+                user = await cur.fetchone()
+                if not user:
+                    await conn.rollback()
+                    return False, False
+                if user.get("vip_until") and user["vip_until"] > datetime.now():
+                    await conn.commit()
+                    return True, True
+                await cur.execute("SELECT id FROM diamond_transactions WHERE reference_key=%s FOR UPDATE", (reference_key,))
+                if await cur.fetchone():
+                    await conn.commit()
+                    return True, False
+                if int(user.get("diamonds") or 0) < 1:
+                    await conn.rollback()
+                    return False, False
+                await cur.execute("UPDATE users SET diamonds=diamonds-1 WHERE tg_id=%s AND diamonds>=1", (user_id,))
+                if cur.rowcount != 1:
+                    await conn.rollback()
+                    return False, False
+                await cur.execute("INSERT INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,-1,'ramuregram',%s,%s)", (user_id, reference_key, note[:500]))
+            await conn.commit()
+            return True, False
+        except Exception:
+            await conn.rollback()
+            raise
 
 
 async def create_vip_order(tg, plan_code, method):
@@ -393,8 +426,8 @@ async def save_vip_receipt(update, context, receipt_file_id, receipt_type):
     await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
     plan = VIP_PLANS[order["plan_code"]]
     amount = format(int(order["amount_rial"]), ",") + " ریال" if order["method"] == "rial" else str(order["amount_ton"]) + " TON"
-    caption = ("👑 سفارش RAMURE VIP #"+str(order_id)+"\\nکاربر: "+str(tg)+"\\nشناسه: @"+str(order["public_id"] or "—")+
-               "\\nپلن: "+plan["title"]+"\\nمبلغ: "+amount+"\\nوضعیت: در انتظار تأیید رسید")
+    caption = ("👑 سفارش RAMURE VIP #"+str(order_id)+"\nکاربر: "+str(tg)+"\nشناسه: @"+str(order["public_id"] or "—")+
+               "\nپلن: "+plan["title"]+"\nمبلغ: "+amount+"\nوضعیت: در انتظار تأیید رسید")
     markup = kb([[("✅ تأیید و فعال‌سازی VIP", "vipapprove:"+str(order_id)), ("❌ رد", "vipreject:"+str(order_id))]])
     if OWNER_ID:
         if receipt_type == "photo":
@@ -499,7 +532,7 @@ async def handle_successful_star_payment(update: Update, context: ContextTypes.D
                 log.exception("VIP Stars payment fulfillment failed for user %s", tg)
                 await message.reply_text("پرداخت دریافت شد، اما فعال‌سازی VIP با خطا روبه‌رو شد؛ رسید پرداخت محفوظ است و با پشتیبانی تماس بگیر.")
                 return
-        await message.reply_text("👑 اشتراک RAMURE VIP با موفقیت فعال شد.\\nتمام امکانات الماسی تا پایان اعتبار اشتراک بدون کسر الماس در دسترس توست.", reply_markup=HOME)
+        await message.reply_text("👑 اشتراک RAMURE VIP با موفقیت فعال شد.\nتمام امکانات الماسی تا پایان اعتبار اشتراک بدون کسر الماس در دسترس توست.", reply_markup=HOME)
         return
     async with p.raw.acquire() as conn:
         await conn.begin()
@@ -649,7 +682,7 @@ async def diamonds_menu(update, context):
     user = await p.fetchrow("SELECT diamonds,vip_until FROM users WHERE tg_id=$1", tg)
     balance = int((user or {}).get("diamonds") or 0)
     vip_active = bool(user and user.get("vip_until") and user["vip_until"] > datetime.now())
-    vip_status = "\\n👑 VIP: فعال تا " + vip_until_text(user["vip_until"]) if vip_active else "\\n👑 VIP: غیرفعال"
+    vip_status = "\n👑 VIP: فعال تا " + vip_until_text(user["vip_until"]) if vip_active else "\n👑 VIP: غیرفعال"
     rows = [[("➕ افزایش موجودی", "diamond_add"), ("👥 دعوت از دوستان", "diamond_referral")],
             [("👑 خرید اشتراک VIP", "vip")]]
     if OWNER_ID and tg == OWNER_ID:
@@ -922,7 +955,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["current_section"] = "gram"
             context.user_data["skip_relay"] = True
             await update.effective_message.reply_text(
-                "🌐 RAMUREgram\\n\\nفضایی برای آشنایی، گفت‌وگو و سرگرمی. از گزینه‌های این بخش برای پیدا کردن افراد، ارتباط گرفتن و استفاده از قابلیت‌های اجتماعی استفاده کن.",
+                "🌐 RAMUREgram\n\nفضایی برای آشنایی، گفت‌وگو و سرگرمی. از گزینه‌های این بخش برای پیدا کردن افراد، ارتباط گرفتن و استفاده از قابلیت‌های اجتماعی استفاده کن.",
                 reply_markup=RAMUREGRAM_MENU
             )
             await update.effective_message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
@@ -1113,9 +1146,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if blocked:
             await update.message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.", reply_markup=HOME)
         else:
+            charged, vip_free = await charge_one_diamond(tg, "dm:"+secrets.token_urlsafe(18), "هزینه ارسال دایرکت در RAMUREgram")
+            if not charged:
+                await update.message.reply_text("برای ارسال دایرکت به ۱ الماس نیاز داری. از بخش «💎 موجودی» می‌تونی موجودی‌ات رو افزایش بدی یا VIP بخری.", reply_markup=HOME)
+                return
             direct_item = await p.fetchrow("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct') RETURNING id", target, tg, value[:3000])
             sender = await get_user(tg)
-            await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد.", reply_markup=HOME)
+            await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد."+(" به‌خاطر VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."), reply_markup=HOME)
             try:
                 await context.bot.send_message(target, f"✉️ دایرکت جدید از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
                     reply_markup=kb([[("↩️ پاسخ", "replyin:"+str(direct_item["id"]))]]))
@@ -1540,7 +1577,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("پلن اشتراک معتبر نیست.", show_alert=True)
             return
         plan = VIP_PLANS[plan_code]
-        await q.message.reply_text("👑 RAMURE VIP · "+plan["title"]+"\\n\\nریالی: "+format(plan["rial"], ",")+" ریال\\nStars: "+str(plan["stars"])+" ⭐\\nTON: "+plan["ton"]+"\\n\\nروش پرداخت رو انتخاب کن:",
+        await q.message.reply_text("👑 RAMURE VIP · "+plan["title"]+"\n\nریالی: "+format(plan["rial"], ",")+" ریال\nStars: "+str(plan["stars"])+" ⭐\nTON: "+plan["ton"]+"\n\nروش پرداخت رو انتخاب کن:",
             reply_markup=kb([[("💳 پرداخت ریالی", "vipmethod:"+plan_code+":rial")], [("⭐ پرداخت با Stars", "vipmethod:"+plan_code+":stars")], [("💠 پرداخت با TON", "vipmethod:"+plan_code+":ton")], [("↩️ بازگشت", "vip")]]))
     elif data.startswith("vipmethod:"):
         parts = data.split(":")
@@ -1560,10 +1597,10 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await set_state(tg, "vip_receipt:"+str(order_id))
             if method == "rial":
-                amount_text = format(plan["rial"], ",")+" ریال\\nشماره کارت: "+(RIAL_CARD_NUMBER or "در تنظیمات هاست ثبت نشده")+"\\nبه نام: "+(RIAL_CARD_HOLDER or "—")
+                amount_text = format(plan["rial"], ",")+" ریال\nشماره کارت: "+(RIAL_CARD_NUMBER or "در تنظیمات هاست ثبت نشده")+"\nبه نام: "+(RIAL_CARD_HOLDER or "—")
             else:
-                amount_text = plan["ton"]+" TON\\nآدرس کیف پول: "+(TON_WALLET_ADDRESS or "در تنظیمات هاست ثبت نشده")
-            await q.message.reply_text("👑 سفارش VIP #"+str(order_id)+" · "+plan["title"]+"\\nمبلغ: "+amount_text+"\\n\\nبعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.", reply_markup=ReplyKeyboardRemove())
+                amount_text = plan["ton"]+" TON\nآدرس کیف پول: "+(TON_WALLET_ADDRESS or "در تنظیمات هاست ثبت نشده")
+            await q.message.reply_text("👑 سفارش VIP #"+str(order_id)+" · "+plan["title"]+"\nمبلغ: "+amount_text+"\n\nبعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.", reply_markup=ReplyKeyboardRemove())
     elif data.startswith("vipapprove:") or data.startswith("vipreject:"):
         if tg != OWNER_ID:
             await q.answer("فقط مالک اجازه بررسی پرداخت VIP داره.", show_alert=True)
@@ -1577,7 +1614,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         status_text = "اشتراک RAMURE VIP فعال شد." if approve else "رسید پرداخت VIP رد شد و اشتراک فعال نشد."
         await q.message.reply_text(status_text)
         try:
-            await context.bot.send_message(order["user_id"], "👑 "+status_text+("\\nتمام امکانات الماسی تا پایان اشتراک بدون کسر الماس در دسترس توست." if approve else ""), reply_markup=HOME)
+            await context.bot.send_message(order["user_id"], "👑 "+status_text+("\nتمام امکانات الماسی تا پایان اشتراک بدون کسر الماس در دسترس توست." if approve else ""), reply_markup=HOME)
         except Exception:
             log.exception("Could not notify VIP buyer %s", order["user_id"])
     elif data == "diamond_add":
@@ -1882,8 +1919,12 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         exists=await p.fetchval("SELECT EXISTS(SELECT 1 FROM requests WHERE sender=$1 AND receiver=$2 AND status='pending')",tg,other)
         if exists:
             await q.message.reply_text("درخواستت قبلاً فرستاده شده."); return
+        charged, vip_free = await charge_one_diamond(tg, "request:"+secrets.token_urlsafe(18), "هزینه ارسال درخواست چت در RAMUREgram")
+        if not charged:
+            await q.message.reply_text("برای ارسال درخواست چت به ۱ الماس نیاز داری. از بخش «💎 موجودی» می‌تونی موجودی‌ات رو افزایش بدی یا VIP بخری.")
+            return
         await p.execute("INSERT INTO requests(sender,receiver) VALUES($1,$2) ON CONFLICT(sender,receiver) DO UPDATE SET status='pending',created_at=now()",tg,other)
-        await q.message.reply_text("درخواست چت فرستاده شد 🌙")
+        await q.message.reply_text("درخواست چت فرستاده شد 🌙"+(" VIP فعاله؛ الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."))
         try:
             await context.bot.send_message(other,"💬 یک درخواست چت ناشناس داری.",reply_markup=kb([[("مشاهده درخواست‌ها","requests")]]))
         except Exception:
