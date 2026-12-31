@@ -955,7 +955,7 @@ async def profile_text(tg):
             f"🏅 نشان: {'☑️ تأییدشده' if u.get('verified') else '🌱 عضو RAMURE'}")
 async def resolve_user_ref(value):
     """Resolve a public RAMURE ID; numeric IDs remain supported for old buttons."""
-    value = str(value or "").strip()
+    value = str(value or "").strip().lstrip("@").strip()
     if value.isdigit():
         return await get_user(int(value))
     if not re.fullmatch(r"(?i)HR[A-Z0-9]{4,14}", value):
@@ -1220,21 +1220,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if amount > 9223372036854775807 - current_balance:
             await update.message.reply_text("این مقدار از ظرفیت موجودی دیتابیس بیشتره. مقدار کمتری وارد کن.")
             return
-        transfer_ref = "owner:"+str(tg)+":"+secrets.token_hex(8)
-        await add_diamonds(target_id, amount, "owner_transfer", transfer_ref, "انتقال مستقیم توسط مالک")
-        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
-        target = await get_user(target_id)
-        balance = await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", target_id)
-        await owner_archive("diamond_transfer", target_id, target.get("public_id"), None,
-            "انتقال الماس توسط مالک · مالک عددی: "+str(tg)+" · گیرنده عددی: "+str(target_id)+
-            " · شناسه RAMURE گیرنده: @"+str(target.get("public_id") or "—")+
-            " · تعداد: "+str(amount)+" · موجودی پس از انتقال: "+str(balance),
-            source_key="owner-transfer:"+transfer_ref)
-        await update.message.reply_text(str(amount)+" الماس برای کاربر ثبت شد.\nآیدی عددی: "+str(target_id)+"\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\nموجودی فعلی: "+str(balance), reply_markup=HOME)
-        try:
-            await context.bot.send_message(target_id, "💎 "+str(amount)+" الماس از طرف مالک به حسابت اضافه شد.")
-        except Exception:
-            pass
+        await p.execute("UPDATE users SET state='owner_transfer_confirm',state_data=$2 WHERE tg_id=$1",
+                        tg, str(target_id)+":"+str(amount))
+        await update.message.reply_text(
+            "🔎 تأیید انتقال موجودی\n\nگیرنده: @"+str(target.get("public_id") or "—")+
+            "\nآیدی عددی: "+str(target_id)+"\nمقدار انتقال: "+str(amount)+" الماس\n\nانتقال انجام بشه؟",
+            reply_markup=kb([[("✅ انتقال","owner_transfer_confirm")],[("لغو","owner_transfer_cancel")]])
+        )
     elif state == "set_alias":
         if len(value) > 30:
             await update.message.reply_text("اسم مستعار حداکثر ۳۰ کاراکتر باشه.")
@@ -1763,9 +1755,9 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await ensure_user(tg)
     # Leave an unfinished owner-transfer flow when the user chooses another inline menu.
-    if data != "diamond_transfer":
+    if data not in ("diamond_transfer", "owner_transfer_confirm", "owner_transfer_cancel"):
         await (await db()).execute(
-            "UPDATE users SET state='',state_data='' WHERE tg_id=$1 AND state IN ('owner_transfer_public','owner_transfer_amount')",
+            "UPDATE users SET state='',state_data='' WHERE tg_id=$1 AND state IN ('owner_transfer_public','owner_transfer_amount','owner_transfer_confirm')",
             tg
         )
     if data == "home":
@@ -1919,6 +1911,52 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await set_state(tg, "owner_transfer_public")
         await q.message.reply_text("شناسه حروفی RAMURE یا آیدی عددی تلگرام کاربر رو وارد کن.", reply_markup=ReplyKeyboardRemove())
+    elif data == "owner_transfer_cancel":
+        if tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        await q.message.reply_text("انتقال لغو شد؛ موجودی تغییری نکرد.", reply_markup=HOME)
+    elif data == "owner_transfer_confirm":
+        if tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
+        pending = await p.fetchrow("SELECT state,state_data FROM users WHERE tg_id=$1", tg)
+        try:
+            if not pending or pending["state"] != "owner_transfer_confirm":
+                raise ValueError("missing confirmation")
+            target_part, amount_part = str(pending["state_data"] or "").split(":", 1)
+            target_id, amount = int(target_part), int(amount_part)
+            if target_id < 1 or amount < 1:
+                raise ValueError("invalid values")
+        except (TypeError, ValueError):
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await q.message.reply_text("اطلاعات انتقال معتبر نیست؛ دوباره از اول شروع کن.", reply_markup=HOME)
+            return
+        target = await get_user(target_id)
+        if not target:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await q.message.reply_text("کاربر پیدا نشد؛ انتقال انجام نشد.", reply_markup=HOME)
+            return
+        current_balance = int(target.get("diamonds") or 0)
+        if amount > 9223372036854775807 - current_balance:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await q.message.reply_text("موجودی مقصد به سقف مجاز رسیده؛ انتقال انجام نشد.", reply_markup=HOME)
+            return
+        transfer_ref = "owner:"+str(tg)+":"+secrets.token_hex(8)
+        await add_diamonds(target_id, amount, "owner_transfer", transfer_ref, "انتقال مستقیم توسط مالک")
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        target = await get_user(target_id)
+        balance = await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", target_id)
+        await owner_archive("diamond_transfer", target_id, target.get("public_id"), None,
+            "انتقال الماس توسط مالک · مالک عددی: "+str(tg)+" · گیرنده عددی: "+str(target_id)+
+            " · شناسه RAMURE گیرنده: @"+str(target.get("public_id") or "—")+
+            " · تعداد: "+str(amount)+" · موجودی پس از انتقال: "+str(balance),
+            source_key="owner-transfer:"+transfer_ref)
+        await q.message.reply_text(str(amount)+" الماس به موجودی کاربر اضافه شد.\nآیدی عددی: "+str(target_id)+
+            "\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\nموجودی فعلی: "+str(balance), reply_markup=HOME)
+        try:
+            await context.bot.send_message(target_id, "💎 "+str(amount)+" الماس از طرف مالک به حسابت اضافه شد.")
+        except Exception:
+            pass
     elif data == "diamond_topups" or data.startswith("diamond_topups:"):
         if not OWNER_ID or tg != OWNER_ID:
             await q.message.reply_text("فقط مالک اجازه بررسی پرداخت داره."); return
