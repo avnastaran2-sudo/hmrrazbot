@@ -150,6 +150,20 @@ CREATE TABLE IF NOT EXISTS support_ticket_messages (
  sender_role VARCHAR(12) NOT NULL, body TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  INDEX support_messages_idx(ticket_id,id), FOREIGN KEY(ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS support_tickets (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL,
+ status VARCHAR(20) NOT NULL DEFAULT 'open',
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ INDEX support_user_idx(user_id,updated_at),
+ FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS support_ticket_messages (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, ticket_id BIGINT NOT NULL, sender_id BIGINT NOT NULL,
+ sender_role VARCHAR(12) NOT NULL, body TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ INDEX support_messages_idx(ticket_id,id),
+ FOREIGN KEY(ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS diamond_topups (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, public_id VARCHAR(16), method VARCHAR(10) NOT NULL,
  amount_diamonds BIGINT NOT NULL, amount_ton DECIMAL(20,8) NULL, amount_rial BIGINT NULL,
@@ -615,6 +629,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "💚 درخواست‌های دوستی": friend_requests_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "💎 موجودی": diamonds_menu, "🛑 قطع گفتگو": end_chat}
         if value == "🌐 RAMUREgram":
             await update.effective_message.reply_text("🌐 RAMUREgram\nارتباط، گفتگو و سرگرمی در یک فضا.", reply_markup=RAMUREGRAM_MENU); return
+        if value == "🛑 قطع مکالمه":
+            await end_chat(update, context); return
         if value == "💌 پیام ناشناس":
             await mylink(update, context); return
         if value == "💬 دایرکت":
@@ -753,14 +769,14 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if blocked:
             await update.message.reply_text("امکان ارسال پیام به این کاربر وجود نداره.", reply_markup=HOME)
         else:
-            await p.execute("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct')", target, tg, value[:3000])
+            direct_item = await p.fetchrow("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct') RETURNING id", target, tg, value[:3000])
             sender = await get_user(tg)
             await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد.", reply_markup=HOME)
             try:
-                await context.bot.send_message(target, f"✉️ پیام مستقیم از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
-                    reply_markup=kb([[("@"+sender['public_id'], f"view:{sender['public_id']}")]]))
+                await context.bot.send_message(target, f"✉️ دایرکت جدید از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
+                    reply_markup=kb([[("↩️ پاسخ", "replyin:"+str(direct_item["id"]))]]))
             except Exception:
-                pass
+                log.warning("Could not deliver direct message to %s", target)
     elif state == "edit_status":
         await p.execute("UPDATE users SET status_text=$2,state='' WHERE tg_id=$1",tg,value[:120])
         await update.message.reply_text("وضعیتت به‌روزرسانی شد.",reply_markup=HOME)
@@ -837,6 +853,42 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 await context.bot.send_message(item["sender"], f"💌 پاسخ ناشناس:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML)
                 await update.message.reply_text("پاسخت به‌صورت ناشناس فرستاده شد.", reply_markup=HOME)
+    elif state == "support_new":
+        ticket=await p.fetchrow("INSERT INTO support_tickets(user_id) VALUES($1) RETURNING id",tg)
+        await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3)",ticket["id"],tg,value[:3000])
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
+        me=await get_user(tg)
+        await update.message.reply_text("تیکت پشتیبانی #"+str(ticket["id"])+" ثبت شد؛ پاسخ‌ها در همین بخش می‌مونن.",reply_markup=HOME)
+        for aid in ADMIN_IDS:
+            try:
+                await context.bot.send_message(aid,f"🎫 تیکت جدید #{ticket['id']}\nآیدی عددی: {tg}\nشناسه RAMURE: @{esc(me.get('public_id') or '—')}\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ به تیکت","supportreply:"+str(ticket["id"]))]]))
+            except Exception:
+                log.warning("support notify failed for %s",aid)
+    elif state.startswith("support_admin_reply:"):
+        tid=int(state.split(":")[1])
+        if tg not in ADMIN_IDS:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
+            await update.message.reply_text("دسترسی مدیر لازم است.",reply_markup=HOME); return
+        ticket=await p.fetchrow("SELECT * FROM support_tickets WHERE id=$1",tid)
+        if ticket:
+            await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'admin',$3)",tid,tg,value[:3000])
+            await p.execute("UPDATE support_tickets SET status='answered' WHERE id=$1",tid)
+            await context.bot.send_message(ticket["user_id"],f"🎫 پاسخ پشتیبانی تیکت #{tid}:\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ ادامه تیکت","supportuser:"+str(tid))]]))
+            await update.message.reply_text("پاسخ برای کاربر ارسال شد؛ هویت مدیر نمایش داده نشد.",reply_markup=HOME)
+    elif state.startswith("support_user_reply:"):
+        tid=int(state.split(":")[1])
+        ticket=await p.fetchrow("SELECT * FROM support_tickets WHERE id=$1 AND user_id=$2",tid,tg)
+        if ticket:
+            await p.execute("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3)",tid,value[:3000])
+            await p.execute("UPDATE support_tickets SET status='open' WHERE id=$1",tid)
+            me=await get_user(tg)
+            for aid in ADMIN_IDS:
+                try:
+                    await context.bot.send_message(aid,f"🎫 پیام جدید تیکت #{tid}\nآیدی عددی: {tg}\nشناسه RAMURE: @{esc(me.get('public_id') or '—')}\n\n{esc(value[:3000])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ به تیکت","supportreply:"+str(tid))]]))
+                except Exception:
+                    pass
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
+        await update.message.reply_text("پیامت به پشتیبانی رسید.",reply_markup=HOME)
     elif state.startswith("report:"):
         reported = int(state.split(":")[1])
         await p.execute("INSERT INTO reports(reporter,reported,reason) VALUES($1,$2,$3)", tg, reported, value[:500])
@@ -1212,6 +1264,21 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await confession_board(update,context)
     elif data=="support_menu":
         await support_menu(update,context)
+    elif data=="support_new":
+        await set_state(tg,"support_new")
+        await q.message.reply_text("پیامت رو برای پشتیبانی بنویس. آیدی عددی و شناسه RAMURE فقط برای مدیران نمایش داده می‌شه.",reply_markup=ReplyKeyboardRemove())
+    elif data.startswith("supportreply:"):
+        if tg not in ADMIN_IDS:
+            await q.answer("دسترسی مدیر لازم است.",show_alert=True); return
+        tid=int(data.split(":")[1])
+        await set_state(tg,"support_admin_reply:"+str(tid))
+        await q.message.reply_text("پاسخ تیکت رو بنویس.")
+    elif data.startswith("supportuser:"):
+        tid=int(data.split(":")[1])
+        ticket=await p.fetchrow("SELECT id FROM support_tickets WHERE id=$1 AND user_id=$2",tid,tg)
+        if ticket:
+            await set_state(tg,"support_user_reply:"+str(tid))
+            await q.message.reply_text("پیامت رو برای ادامه همین تیکت بنویس.")
 
     elif data=="mylink":
         await mylink(update,context)
