@@ -1653,7 +1653,7 @@ async def owner_panel(update, context):
         "\n🎫 پیام‌های تیکت ذخیره‌شده: "+str(tickets)+"\n🗂 رسیدها و پرداخت‌ها: "+str(receipts),
         reply_markup=kb([[("🗂 آرشیو رسیدها","owner_receipts")],[("🎫 آرشیو تیکت‌ها","owner_tickets")],
                          [("💳 بررسی شارژها","diamond_topups")],[("👑 بررسی VIP","owner_vip_orders")],
-                         [("💎 انتقال الماس","diamond_transfer")],[("🏠 منوی اصلی","home")]])
+                         [("💎 انتقال الماس","diamond_transfer")],[("🛠 پنل مدیریت","adminpanel")],[("🏠 منوی اصلی","home")]])
     )
 
 
@@ -1688,7 +1688,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["current_section"] = "settings"
     elif data in ("diamonds", "diamond_add", "diamond_referral", "diamond_transfer", "vip") or data.startswith(("vipplan:", "vipmethod:", "vipapprove:", "vipreject:")):
         context.user_data["current_section"] = "diamonds"
-    await q.message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
+    if data in ("home","diamonds","vip","discover","lookup","directinbox","requests","friends","friendrequests","history","random","daily","starter","socialhub","confession","gameshub","compat","leaderboard","footprint","disappear","capsule","mylink","settings","privacy","support_menu","ramuregram","profile","inbox"):
+        await q.message.reply_text("راهنمای این بخش و بازگشت به صفحه اول:", reply_markup=SECTION_HOME)
     p=await db()
     if data == "diamonds":
         await diamonds_menu(update, context)
@@ -1738,7 +1739,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await owner_archive("vip_review", order["user_id"], order.get("public_id"), order_id,
             ("تأیید شد" if approve else "رد شد")+" · سفارش VIP · پلن: "+str(order.get("plan_code"))+" · روش: "+str(order.get("method"))+
             " · ریال: "+str(order.get("amount_rial"))+" · Stars: "+str(order.get("amount_stars"))+" · TON: "+str(order.get("amount_ton")),
-            order.get("receipt_file_id"), order.get("receipt_type"), "vip-review:"+str(order_id))
+            None, None, "vip-review:"+str(order_id))
         await q.message.reply_text(status_text)
         try:
             await context.bot.send_message(order["user_id"], "👑 "+status_text+("\nتمام امکانات الماسی تا پایان اشتراک بدون کسر الماس در دسترس توست." if approve else ""), reply_markup=HOME)
@@ -1843,7 +1844,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await owner_archive("topup_review", order["user_id"], order.get("public_id"), order_id,
             result_text+" · روش: "+str(order.get("method"))+" · الماس: "+str(order.get("amount_diamonds"))+
             " · ریال: "+str(order.get("amount_rial"))+" · TON: "+str(order.get("amount_ton")),
-            order.get("receipt_file_id"), order.get("receipt_type"), "diamond-review:"+str(order_id))
+            None, None, "diamond-review:"+str(order_id))
         await q.message.reply_text(result_text)
         try:
             await context.bot.send_message(order["user_id"], "💎 درخواست شارژ #"+str(order_id)+": "+result_text)
