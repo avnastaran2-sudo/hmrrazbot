@@ -934,7 +934,8 @@ async def discover(update, context):
     mode = context.user_data.get("discover_filter", "online")
     filters = kb([[("🟢 آنلاین‌ها","filter:online"),("📍 نزدیک من","filter:nearby")],
                   [("👨 پسرها","filter:boy"),("👩 دخترها","filter:girl")],
-                  [("🏙 همشهری‌ها","filter:city")]])
+                  [("🏙 همشهری‌ها","filter:city")],
+                  [("🏠 منوی اصلی","home")]])
     await update.effective_message.reply_text("چه افرادی رو می‌خوای ببینی؟ فقط کاربران فعال در ۵ دقیقه اخیر نمایش داده می‌شن.", reply_markup=filters)
     rows = await p.fetch("""SELECT u.*, (SELECT COUNT(*) FROM likes l WHERE l.liked=u.tg_id) AS likes_count FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
       AND u.online_at >= NOW() - INTERVAL 5 MINUTE
@@ -947,7 +948,7 @@ async def discover(update, context):
       AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.active=true AND (c.user1=$1 AND c.user2=u.tg_id OR c.user2=$1 AND c.user1=u.tg_id))
       ORDER BY u.online_at DESC LIMIT 10""", tg, mode)
     if not rows:
-        await update.effective_message.reply_text("فعلاً کاربر فعالی با این فیلتر پیدا نشد.", reply_markup=HOME)
+        await update.effective_message.reply_text("فعلاً کاربر فعالی با این فیلتر پیدا نشد.", reply_markup=kb([[("🏠 منوی اصلی","home")]]))
         return
     for u in rows:
         text = f"👤 <b>{esc(u['alias'])}</b> | @{esc(u['public_id'] or '—')}\nسن: {u['age'] or '—'} | شهر: {esc(u['city'] or '—')}\n{esc(u['bio'] or '')}\n✨ {esc(u['interests'] or '')}\n❤️ لایک‌ها: {u['likes_count']}"
@@ -963,27 +964,30 @@ async def requests_menu(update, context):
     rows = await p.fetch("""SELECT r.id,r.sender,u.alias,u.public_id,u.age,u.city FROM requests r JOIN users u ON u.tg_id=r.sender
       WHERE r.receiver=$1 AND r.status='pending' ORDER BY r.created_at DESC LIMIT 20""", tg)
     if not rows:
-        await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=HOME); return
+        await update.effective_message.reply_text("درخواست چت جدیدی نداری.", reply_markup=kb([[("🏠 منوی اصلی","home")]])); return
     for r in rows:
         await update.effective_message.reply_text(f"💬 درخواست از {esc(r['alias'])} | @{esc(r['public_id'])} | {r['age'] or '—'} | {esc(r['city'] or '—')}",
           parse_mode=ParseMode.HTML, reply_markup=kb([[("@"+r['public_id'], "view:"+r['public_id'])],[("قبول","accept:"+str(r['id'])),("رد","decline:"+str(r['id']))]]))
+    await update.effective_message.reply_text("پایان فهرست درخواست‌ها.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 
 async def inbox_menu(update, context):
     tg=update.effective_user.id; p=await db()
     rows=await p.fetch("SELECT id,body,status,created_at FROM inbox WHERE owner=$1 AND kind='anonymous' ORDER BY id DESC LIMIT 30",tg)
     if not rows:
-        await update.effective_message.reply_text("صندوقت خالیه.",reply_markup=HOME); return
+        await update.effective_message.reply_text("صندوقت خالیه.",reply_markup=kb([[("🏠 منوی اصلی","home")]])); return
     for r in rows:
         await update.effective_message.reply_text(f"💌 {esc(r['body'][:700])}\nوضعیت: {r['status']}",parse_mode=ParseMode.HTML,
             reply_markup=kb([[("پاسخ","replyin:"+str(r['id']))]]))
+    await update.effective_message.reply_text("پایان صندوق پیام.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 
 async def direct_inbox_menu(update, context):
     tg=update.effective_user.id; p=await db()
     rows=await p.fetch("SELECT i.id,i.body,i.status,u.public_id FROM inbox i JOIN users u ON u.tg_id=i.sender WHERE i.owner=$1 AND i.kind='direct' ORDER BY i.id DESC LIMIT 30",tg)
     if not rows:
-        await update.effective_message.reply_text("دایرکتت خالیه؛ پیام‌های مستقیم اینجا ذخیره می‌شن.",reply_markup=RAMUREGRAM_MENU); return
+        await update.effective_message.reply_text("دایرکتت خالیه؛ پیام‌های مستقیم اینجا ذخیره می‌شن.",reply_markup=kb([[("↩️ بازگشت به RAMUREgram","ramuregram")],[("🏠 منوی اصلی","home")]])); return
     for r in rows:
         await update.effective_message.reply_text(f"✉️ از @{esc(r['public_id'] or '—')}\n{esc(r['body'][:700])}\nوضعیت: {esc(r['status'])}",parse_mode=ParseMode.HTML,reply_markup=kb([[("↩️ پاسخ","replyin:"+str(r['id']))]]))
+    await update.effective_message.reply_text("پایان دایرکت‌ها.",reply_markup=kb([[("↩️ بازگشت به RAMUREgram","ramuregram")],[("🏠 منوی اصلی","home")]]))
 
 async def mylink(update, context):
     tg=update.effective_user.id; u=await get_user(tg)
@@ -1021,9 +1025,10 @@ async def friends_menu(update, context):
     tg=update.effective_user.id; p=await db()
     rows=await p.fetch("SELECT u.alias,u.public_id,u.age,u.city FROM friends f JOIN users u ON u.tg_id=IF(f.user1=$1,f.user2,f.user1) WHERE f.user1=$1 OR f.user2=$1 ORDER BY f.created_at DESC LIMIT 50",tg)
     if not rows:
-        await update.effective_message.reply_text("هنوز دوستی ثبت‌شده‌ای نداری؛ لایک دوطرفه اینجا ذخیره می‌شه.",reply_markup=HOME); return
+        await update.effective_message.reply_text("هنوز دوستی ثبت‌شده‌ای نداری؛ لایک دوطرفه اینجا ذخیره می‌شه.",reply_markup=kb([[("🏠 منوی اصلی","home")]])); return
     for x in rows:
         await update.effective_message.reply_text(f"💚 {esc(x['alias'])} | @{esc(x['public_id'])}\n{x['age'] or '—'} سال | {esc(x['city'] or '—')}",parse_mode=ParseMode.HTML, reply_markup=kb([[("👤 دیدن پروفایل", f"view:{x['public_id']}")]]))
+    await update.effective_message.reply_text("پایان فهرست دوستان.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 
 async def friend_requests_menu(update, context):
     tg = update.effective_user.id
@@ -1033,7 +1038,7 @@ async def friend_requests_menu(update, context):
         WHERE fr.receiver=$1 AND fr.status='pending'
         ORDER BY fr.created_at DESC LIMIT 30""", tg)
     if not rows:
-        await update.effective_message.reply_text("درخواست دوستی جدیدی نداری.", reply_markup=HOME)
+        await update.effective_message.reply_text("درخواست دوستی جدیدی نداری.", reply_markup=kb([[("🏠 منوی اصلی","home")]]))
         return
     for r in rows:
         pid = r.get("public_id") or ""
@@ -1043,6 +1048,7 @@ async def friend_requests_menu(update, context):
             reply_markup=kb([[("👤 دیدن پروفایل", f"view:{pid}")],
                              [("قبول", f"friendaccept:{pid}"), ("رد", f"frienddecline:{pid}")]])
         )
+    await update.effective_message.reply_text("پایان درخواست‌های دوستی.",reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 
 
 async def history_menu(update, context):
@@ -1054,7 +1060,7 @@ async def history_menu(update, context):
     for r in reversed(rows):
         who="تو" if r["sender"]==tg else "طرف مقابل"
         lines.append(f"{who}: {esc(r['body'] or '['+r['content_type']+']')[:180]}")
-    await update.effective_message.reply_text("📜 آخرین پیام‌های ذخیره‌شده:\n\n"+"\n".join(lines),parse_mode=ParseMode.HTML,reply_markup=HOME)
+    await update.effective_message.reply_text("📜 <b>آخرین پیام‌های ذخیره‌شده</b>\n\n"+"\n".join(lines),parse_mode=ParseMode.HTML,reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 
 def daily_question_text():
     prompts=["اگه می‌تونستی یک خاطره رو دوباره زندگی کنی، کدوم بود؟","چه ویژگی‌ای باعث می‌شه به یک نفر اعتماد کنی؟","یک چیز کوچیک که روزت رو می‌سازه چیه؟","ترجیح می‌دی عشق آروم داشته باشی یا هیجان‌انگیز؟","اگه یک روز کاملاً آزاد داشته باشی، چطور می‌گذرونیش؟","چه چیزی رو دوست داری آدم‌ها بیشتر درباره‌ات بدونن؟","بهترین تعریفی که تا حالا شنیدی چی بوده؟"]
@@ -1167,6 +1173,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
     elif data=="home":
         await q.message.reply_text("منوی اصلی RAMURE 🌙",reply_markup=HOME)
+    elif data=="ramuregram":
+        await q.message.reply_text("🌐 <b>RAMUREgram</b>\n\nبخش ارتباط و سرگرمی؛ یکی از قابلیت‌ها رو انتخاب کن.",parse_mode=ParseMode.HTML,reply_markup=RAMUREGRAM_MENU)
     elif data=="profile":
         caption = await profile_text(tg)
         markup = kb([[("✏️ ویرایش","editprofile")], [("🏠 منو","home")]])
