@@ -1767,10 +1767,12 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
         offset = max(0, int(data.split(":",1)[1])) if ":" in data and data.split(":",1)[1].isdigit() else 0
         total = int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review')") or 0)
-        rows = await p.fetch("SELECT * FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review') ORDER BY id DESC LIMIT 20 OFFSET $1", offset)
+        rows = await p.fetch("SELECT * FROM owner_archive WHERE record_type IN ('diamond_receipt','vip_receipt','stars_payment','topup_review','vip_review') ORDER BY id DESC LIMIT 5 OFFSET $1", offset)
         if not rows:
             await q.message.reply_text("در این صفحه رسید یا پرداختی ثبت نشده.", reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
-        for row in rows:
+        for row_index, row in enumerate(rows):
+            if row_index:
+                await asyncio.sleep(1.05)
             caption = "🗂 رکورد #"+str(row["id"])+" · "+row["record_type"]+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nمرجع: "+str(row["reference_id"] or "—")+"\n"+row["details"]+"\nثبت: "+str(row["created_at"])
             if row.get("file_id"):
                 if row.get("file_type") == "photo":
@@ -1780,25 +1782,27 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 await context.bot.send_message(tg, caption)
         nav=[]
-        if offset>0: nav.append(("⬅️ قبلی","owner_receipts:"+str(max(0,offset-20))))
-        if offset+20<total: nav.append(("بعدی ➡️","owner_receipts:"+str(offset+20)))
+        if offset>0: nav.append(("⬅️ قبلی","owner_receipts:"+str(max(0,offset-5))))
+        if offset+5<total: nav.append(("بعدی ➡️","owner_receipts:"+str(offset+5)))
         nav.append(("↩️ پنل مالک","owner_panel"))
-        await q.message.reply_text("آرشیو رسیدها · "+str(offset+1)+" تا "+str(min(offset+20,total))+" از "+str(total),reply_markup=kb([nav]))
+        await q.message.reply_text("آرشیو رسیدها · "+str(offset+1)+" تا "+str(min(offset+5,total))+" از "+str(total),reply_markup=kb([nav]))
     elif data == "owner_tickets" or data.startswith("owner_tickets:"):
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
         offset=max(0,int(data.split(":",1)[1])) if ":" in data and data.split(":",1)[1].isdigit() else 0
         total=int(await p.fetchval("SELECT COUNT(*) FROM owner_archive WHERE record_type IN ('ticket_message','ticket_reply')") or 0)
-        rows=await p.fetch("SELECT a.*,t.status AS ticket_status FROM owner_archive a LEFT JOIN support_tickets t ON t.id=a.reference_id WHERE a.record_type IN ('ticket_message','ticket_reply') ORDER BY a.id DESC LIMIT 20 OFFSET $1",offset)
+        rows=await p.fetch("SELECT a.*,t.status AS ticket_status FROM owner_archive a LEFT JOIN support_tickets t ON t.id=a.reference_id WHERE a.record_type IN ('ticket_message','ticket_reply') ORDER BY a.id DESC LIMIT 5 OFFSET $1",offset)
         if not rows:
             await q.message.reply_text("در این صفحه تیکتی ثبت نشده.",reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
-        for row in rows:
+        for row_index, row in enumerate(rows):
+            if row_index:
+                await asyncio.sleep(1.05)
             await q.message.reply_text("🎫 آرشیو #"+str(row["id"])+" · تیکت #"+str(row["reference_id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nوضعیت: "+str(row.get("ticket_status") or "حذف‌شده")+"\n"+row["details"]+"\nزمان: "+str(row["created_at"]))
         nav=[]
-        if offset>0: nav.append(("⬅️ قبلی","owner_tickets:"+str(max(0,offset-20))))
-        if offset+20<total: nav.append(("بعدی ➡️","owner_tickets:"+str(offset+20)))
+        if offset>0: nav.append(("⬅️ قبلی","owner_tickets:"+str(max(0,offset-5))))
+        if offset+5<total: nav.append(("بعدی ➡️","owner_tickets:"+str(offset+5)))
         nav.append(("↩️ پنل مالک","owner_panel"))
-        await q.message.reply_text("آرشیو تیکت‌ها · "+str(offset+1)+" تا "+str(min(offset+20,total))+" از "+str(total),reply_markup=kb([nav]))
+        await q.message.reply_text("آرشیو تیکت‌ها · "+str(offset+1)+" تا "+str(min(offset+5,total))+" از "+str(total),reply_markup=kb([nav]))
     elif data == "owner_vip_orders":
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("فقط مالک اجازه دسترسی دارد.",show_alert=True); return
