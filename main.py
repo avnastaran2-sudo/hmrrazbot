@@ -1041,7 +1041,7 @@ async def section_description(update, context):
         "gram": (
             "🌐 <b>راهنمای RAMUREgram</b>\n\n"
             "🔎 <b>پیدا کردن آدم‌ها</b>\n"
-            "می‌تونی کاربران آنلاین، افراد نزدیک، دخترها یا پسرها و همشهری‌هات رو پیدا کنی. "
+            "می‌تونی کاربران آنلاین، افراد نزدیک، هم‌سن‌ها، دخترها یا پسرها و همشهری‌هات رو پیدا کنی. "
             "نتایج بر اساس فیلتر انتخابی نمایش داده می‌شن.\n\n"
             "👤 <b>پروفایل و ارتباط</b>\n"
             "با باز کردن پروفایل هر کاربر می‌تونی اطلاعات نمایشی، علایق و شناسه RAMURE اون رو ببینی؛ "
@@ -1615,7 +1615,7 @@ async def discover(update, context):
     mode = context.user_data.get("discover_filter", "online")
     filters = kb([[("🟢 آنلاین‌ها","filter:online"),("📍 نزدیک من","filter:nearby")],
                   [("👨 پسرها","filter:boy"),("👩 دخترها","filter:girl")],
-                  [("🏙 همشهری‌ها","filter:city")],
+                  [("🎂 هم‌سن‌ها","filter:same_age"),("🏙 همشهری‌ها","filter:city")],
                   [("🏠 منوی اصلی","home")]])
     await update.effective_message.reply_text("چه افرادی رو می‌خوای ببینی؟ فقط کاربران فعال در ۵ دقیقه اخیر نمایش داده می‌شن.", reply_markup=filters)
     rows = await p.fetch("""SELECT u.*, (SELECT COUNT(*) FROM likes l WHERE l.liked=u.tg_id) AS likes_count FROM users u WHERE u.tg_id<>$1 AND u.alias IS NOT NULL AND u.hidden=false
@@ -1624,6 +1624,7 @@ async def discover(update, context):
       AND ($2 <> 'boy' OR LOWER(TRIM(u.gender)) IN ('👨','مرد','پسر','male'))
       AND ($2 <> 'girl' OR LOWER(TRIM(u.gender)) IN ('👩','زن','دختر','female'))
       AND ($2 <> 'city' OR u.city=(SELECT city FROM users WHERE tg_id=$1))
+      AND ($2 <> 'same_age' OR (u.age IS NOT NULL AND u.age=(SELECT age FROM users WHERE tg_id=$1)))
       AND ($2 <> 'nearby' OR (u.latitude IS NOT NULL AND u.longitude IS NOT NULL AND (6371 * ACOS(GREATEST(-1,LEAST(1,COS(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * COS(RADIANS(u.latitude)) * COS(RADIANS(u.longitude) - RADIANS((SELECT longitude FROM users WHERE tg_id=$1))) + SIN(RADIANS((SELECT latitude FROM users WHERE tg_id=$1))) * SIN(RADIANS(u.latitude))))) <= 50))
       AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$1 AND b.blocked=u.tg_id) OR (b.blocker=u.tg_id AND b.blocked=$1))
       AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.active=true AND (c.user1=$1 AND c.user2=u.tg_id OR c.user2=$1 AND c.user1=u.tg_id))
@@ -2197,6 +2198,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("اول موقعیتت رو از ویرایش پروفایل ثبت کن."); return
         if mode == "city" and not me["city"]:
             await q.message.reply_text("اول شهرت رو در پروفایلت ثبت کن."); return
+        if mode == "same_age" and not me["age"]:
+            await q.message.reply_text("🎂 اول سنت رو در پروفایل ثبت کن تا افراد هم‌سن رو پیدا کنم."); return
         await discover(update,context)
     elif data=="requests":
         await requests_menu(update,context)
