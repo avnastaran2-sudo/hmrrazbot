@@ -598,6 +598,8 @@ async def handle_successful_star_payment(update: Update, context: ContextTypes.D
                     (charge_id, order["id"])
                 )
             await conn.commit()
+            await owner_archive("stars_payment", tg, (await get_user(tg) or {}).get("public_id"), order["id"],
+                                "شارژ Stars · الماس: "+str(order["amount_diamonds"])+" · Stars: "+str(order["amount_stars"])+" · charge: "+str(charge_id))
             await message.reply_text(
                 "✅ پرداخت استارز با موفقیت ثبت شد.\n"
                 +str(order["amount_diamonds"])+" الماس به موجودی‌ات اضافه شد.",
