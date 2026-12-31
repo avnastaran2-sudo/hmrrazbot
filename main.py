@@ -1815,7 +1815,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("سفارش VIP در این صفحه وجود ندارد.",reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
         for row_index,row in enumerate(rows):
             if row_index: await asyncio.sleep(1.05)
-            await q.message.reply_text("👑 سفارش VIP #"+str(row["id"])+"\\nآیدی عددی: "+str(row["user_id"])+"\\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\\nپلن: "+str(row["plan_code"])+" · روش: "+str(row["method"])+"\\nریال: "+str(row["amount_rial"])+" · Stars: "+str(row["amount_stars"])+" · TON: "+str(row["amount_ton"]),
+            await q.message.reply_text("👑 سفارش VIP #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nپلن: "+str(row["plan_code"])+" · روش: "+str(row["method"])+"\nریال: "+str(row["amount_rial"])+" · Stars: "+str(row["amount_stars"])+" · TON: "+str(row["amount_ton"]),
                 reply_markup=kb([[("تأیید","vipapprove:"+str(row["id"])),("رد","vipreject:"+str(row["id"]))]]))
         nav=[]
         if offset>0: nav.append(("⬅️ قبلی","owner_vip_orders:"+str(max(0,offset-5))))
@@ -1841,10 +1841,10 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if row_index: await asyncio.sleep(1.05)
             expected=format(row["amount_rial"],",")+" ریال" if row["method"]=="rial" else fmt_ton(row["amount_ton"])+" TON"
             await q.message.reply_text(
-                "درخواست #"+str(row["id"])+"\\nآیدی عددی: "+str(row["user_id"])+
-                "\\nشناسه RAMURE: @"+str(row["public_id"] or "—")+"\\nتعداد: "+str(row["amount_diamonds"])+
-                " الماس\\nمبلغ محاسبه‌شده: "+expected+
-                "\\nرسید در آرشیو رسیدها یا پیام ارسال‌شده به مالک قابل مشاهده است.",
+                "درخواست #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+
+                "\nشناسه RAMURE: @"+str(row["public_id"] or "—")+"\nتعداد: "+str(row["amount_diamonds"])+
+                " الماس\nمبلغ محاسبه‌شده: "+expected+
+                "\nرسید در آرشیو رسیدها یا پیام ارسال‌شده به مالک قابل مشاهده است.",
                 reply_markup=kb([[("تأیید","topupapprove:"+str(row["id"])),("رد","topupreject:"+str(row["id"]))]])
             )
         nav=[]
