@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS owner_archive (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, record_type VARCHAR(32) NOT NULL,
  user_id BIGINT NOT NULL, public_id VARCHAR(16) NULL, reference_id BIGINT NULL,
  details TEXT NOT NULL, file_id TEXT NULL, file_type VARCHAR(16) NULL,
+ source_key VARCHAR(190) NULL UNIQUE,
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  INDEX owner_archive_type_idx(record_type,id), INDEX owner_archive_user_idx(user_id,id)
 ) ENGINE=InnoDB;
@@ -302,46 +303,36 @@ async def db():
                     "ALTER TABLE chats ADD COLUMN IF NOT EXISTS disappear_seconds INT NOT NULL DEFAULT 0",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS diamonds BIGINT NOT NULL DEFAULT 0",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_token VARCHAR(32) NULL UNIQUE",
-                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS vip_until DATETIME NULL"
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS vip_until DATETIME NULL",
+                    "ALTER TABLE owner_archive ADD COLUMN IF NOT EXISTS source_key VARCHAR(190) NULL UNIQUE"
                 ]:
                     await cur.execute(migration)
-                # Backfill records created before the owner archive was introduced.
+                # Backfill historical receipts and tickets exactly once.
                 await cur.execute("""
-                    INSERT INTO owner_archive(record_type,user_id,public_id,reference_id,details,file_id,file_type,created_at)
+                    INSERT IGNORE INTO owner_archive(record_type,user_id,public_id,reference_id,details,file_id,file_type,source_key,created_at)
                     SELECT 'diamond_receipt',d.user_id,d.public_id,d.id,
                            CONCAT('شارژ الماس · روش: ',d.method,' · تعداد: ',d.amount_diamonds,
                                   ' · ریال: ',COALESCE(d.amount_rial,''),' · TON: ',COALESCE(d.amount_ton,'')),
-                           d.receipt_file_id,d.receipt_type,d.created_at
+                           d.receipt_file_id,d.receipt_type,CONCAT('legacy-diamond:',d.id),d.created_at
                     FROM diamond_topups d
-                    WHERE NOT EXISTS (SELECT 1 FROM owner_archive a
-                                      WHERE a.record_type='diamond_receipt' AND a.reference_id=d.id)
                 """)
                 await cur.execute("""
-                    INSERT INTO owner_archive(record_type,user_id,public_id,reference_id,details,file_id,file_type,created_at)
+                    INSERT IGNORE INTO owner_archive(record_type,user_id,public_id,reference_id,details,file_id,file_type,source_key,created_at)
                     SELECT 'vip_receipt',v.user_id,v.public_id,v.id,
                            CONCAT('رسید VIP · روش: ',v.method,' · پلن: ',v.plan_code,
                                   ' · مبلغ ریالی: ',v.amount_rial,' · Stars: ',v.amount_stars,' · TON: ',v.amount_ton),
-                           v.receipt_file_id,v.receipt_type,v.created_at
-                    FROM vip_orders v
-                    WHERE v.receipt_file_id IS NOT NULL
-                      AND NOT EXISTS (SELECT 1 FROM owner_archive a
-                                      WHERE a.record_type='vip_receipt' AND a.reference_id=v.id)
+                           v.receipt_file_id,v.receipt_type,CONCAT('legacy-vip:',v.id),v.created_at
+                    FROM vip_orders v WHERE v.receipt_file_id IS NOT NULL
                 """)
                 await cur.execute("""
-                    INSERT INTO owner_archive(record_type,user_id,public_id,reference_id,details,created_at)
+                    INSERT IGNORE INTO owner_archive(record_type,user_id,public_id,reference_id,details,source_key,created_at)
                     SELECT CASE WHEN m.sender_role='admin' THEN 'ticket_reply' ELSE 'ticket_message' END,
                            t.user_id,u.public_id,m.ticket_id,
                            CONCAT(CASE WHEN m.sender_role='admin' THEN 'پاسخ مدیر: ' ELSE 'پیام تیکت: ' END,m.body),
-                           m.created_at
+                           CONCAT('legacy-ticket-message:',m.id),m.created_at
                     FROM support_ticket_messages m
                     JOIN support_tickets t ON t.id=m.ticket_id
                     LEFT JOIN users u ON u.tg_id=t.user_id
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM owner_archive a
-                        WHERE a.reference_id=m.ticket_id
-                          AND a.record_type=CASE WHEN m.sender_role='admin' THEN 'ticket_reply' ELSE 'ticket_message' END
-                          AND a.details=CONCAT(CASE WHEN m.sender_role='admin' THEN 'پاسخ مدیر: ' ELSE 'پیام تیکت: ' END,m.body)
-                    )
                 """)
     return pool
 
