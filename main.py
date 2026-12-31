@@ -298,8 +298,13 @@ async def profile(update, context):
     if not u or not u["alias"]:
         await update.effective_message.reply_text("اول با /start پروفایلت رو بساز.")
         return
-    await update.effective_message.reply_text(await profile_text(update.effective_user.id), parse_mode=ParseMode.HTML,
-        reply_markup=kb([[("✏️ ویرایش پروفایل","editprofile")],[("🏠 منو","home")]]))
+    caption = await profile_text(update.effective_user.id)
+    markup = kb([[("✏️ ویرایش پروفایل","editprofile")],[("🏠 منو","home")]])
+    if u.get("photo_id"):
+        await context.bot.send_photo(chat_id=update.effective_chat.id, photo=u["photo_id"],
+            caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+    else:
+        await update.effective_message.reply_text(caption, parse_mode=ParseMode.HTML, reply_markup=markup)
 
 async def set_state(tg, state, data=""):
     p = await db()
@@ -646,7 +651,14 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data=="home":
         await q.message.reply_text("منوی اصلی RAMURE 🌙",reply_markup=HOME)
     elif data=="profile":
-        await q.message.reply_text(await profile_text(tg),parse_mode=ParseMode.HTML,reply_markup=kb([[("✏️ ویرایش","editprofile")], [("🏠 منو","home")]]))
+        caption = await profile_text(tg)
+        markup = kb([[("✏️ ویرایش","editprofile")], [("🏠 منو","home")]])
+        me = await get_user(tg)
+        if me and me.get("photo_id"):
+            await context.bot.send_photo(chat_id=q.message.chat_id, photo=me["photo_id"],
+                caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+        else:
+            await q.message.reply_text(caption,parse_mode=ParseMode.HTML,reply_markup=markup)
     elif data.startswith("view:"):
         target = int(data.split(":")[1])
         person = await get_user(target)
@@ -657,8 +669,13 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             if tg != target: await p.execute("INSERT INTO profile_views(viewer,viewed) VALUES($1,$2)",tg,target)
             likes = await p.fetchval("SELECT COUNT(*) FROM likes WHERE liked=$1", target)
-            await q.message.reply_text(await profile_text(target) + f"\n❤️ لایک‌ها: {likes}", parse_mode=ParseMode.HTML,
-                reply_markup=kb([[("✉️ ارسال دایرکت",f"dm:{target}"),("❤️ لایک",f"like:{target}")],[("💬 درخواست چت",f"request:{target}"),("🚫 بلاک","block:{target}")]]))
+            caption = await profile_text(target) + f"\n❤️ لایک‌ها: {likes}"
+            markup = kb([[("✉️ ارسال دایرکت",f"dm:{target}"),("❤️ لایک",f"like:{target}")],[("💬 درخواست چت",f"request:{target}"),("🚫 بلاک","block:{target}")]])
+            if person.get("photo_id"):
+                await context.bot.send_photo(chat_id=q.message.chat_id, photo=person["photo_id"],
+                    caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
+            else:
+                await q.message.reply_text(caption, parse_mode=ParseMode.HTML, reply_markup=markup)
     elif data.startswith("dm:"):
         target = int(data.split(":")[1])
         if target == tg:
