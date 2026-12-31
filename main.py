@@ -207,6 +207,12 @@ CREATE TABLE IF NOT EXISTS owner_archive (
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  INDEX owner_archive_type_idx(record_type,id), INDEX owner_archive_user_idx(user_id,id)
 ) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS owner_broadcasts (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, source_chat_id BIGINT NOT NULL, source_message_id BIGINT NOT NULL,
+ scheduled_at BIGINT NULL, status VARCHAR(16) NOT NULL DEFAULT 'draft', sent_count INT NOT NULL DEFAULT 0,
+ failed_count INT NOT NULL DEFAULT 0, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ INDEX owner_broadcast_due_idx(status,scheduled_at)
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS whisper_queue (
  token CHAR(32) PRIMARY KEY, sender_id BIGINT NOT NULL, target_id BIGINT NOT NULL, body TEXT NOT NULL,
  status VARCHAR(16) NOT NULL DEFAULT 'pending', created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -1161,6 +1167,22 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     value = (update.message.text or "").strip()
     if not value:
         return
+    if state == "owner_broadcast_time" and tg == OWNER_ID and OWNER_ID:
+        if value in ("لغو","انصراف"):
+            await reset_section_state(tg)
+            await update.message.reply_text("زمان‌بندی لغو شد.",reply_markup=HOME); return
+        try:
+            from zoneinfo import ZoneInfo
+            local_dt=datetime.strptime(value,"%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo("Asia/Tehran"))
+            epoch=int(local_dt.timestamp())
+            if epoch <= int(datetime.now(timezone.utc).timestamp()): raise ValueError("past")
+        except Exception:
+            await update.message.reply_text("فرمت زمان اشتباهه یا زمان گذشته. نمونه: 1405-10-12 18:30"); return
+        job_id=int(u.get("state_data") or 0)
+        await p.execute("UPDATE owner_broadcasts SET scheduled_at=$2,status='scheduled' WHERE id=$1 AND status='scheduled'",job_id,epoch)
+        await reset_section_state(tg)
+        await update.message.reply_text("⏰ زمان ارسال برای "+local_dt.strftime("%Y-%m-%d %H:%M")+" به وقت ایران تنظیم شد.",reply_markup=HOME)
+        return
     if value in ("🛑 قطع مکالمه", "🛑 قطع گفتگو"):
         await reset_section_state(tg)
         context.user_data["skip_relay"] = True
@@ -1878,7 +1900,7 @@ async def owner_panel(update, context):
         "\n🎫 پیام‌های تیکت ذخیره‌شده: "+str(tickets)+"\n🗂 رسیدها و پرداخت‌ها: "+str(receipts),
         reply_markup=kb([[("🗂 آرشیو رسیدها","owner_receipts")],[("🎫 آرشیو تیکت‌ها","owner_tickets")],
                          [("💳 بررسی شارژها","diamond_topups")],[("👑 بررسی VIP","owner_vip_orders")],
-                         [("💎 انتقال الماس","diamond_transfer")],[("📢 ساخت پست کانال","owner_post_start")],[("🛠 پنل مدیریت","adminpanel")],[("🏠 منوی اصلی","home")]])
+                         [("💎 انتقال الماس","diamond_transfer")],[("📢 ساخت پست کانال","owner_post_start")],[("📨 ارسال همگانی","owner_broadcast_start")],[("🛠 پنل مدیریت","adminpanel")],[("🏠 منوی اصلی","home")]])
     )
 
 
@@ -2002,6 +2024,31 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("این بخش فقط برای مالک اصلیه.", show_alert=True); return
         await owner_panel(update, context)
+    elif data == "owner_broadcast_start":
+        if not OWNER_ID or tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه ارسال همگانی دارد.", show_alert=True); return
+        await set_state(tg, "owner_broadcast_content")
+        await q.message.reply_text("📨 پیام موردنظرت رو همین‌جا بفرست یا فوروارد کن؛ متن، عکس، ویدئو، فایل و صدا پشتیبانی می‌شن. برای لغو «لغو» بفرست.")
+    elif data.startswith("owner_broadcast_cancel:"):
+        if not OWNER_ID or tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه لغو دارد.", show_alert=True); return
+        job_id=int(data.split(":",1)[1])
+        changed=await p.execute("UPDATE owner_broadcasts SET status='cancelled' WHERE id=$1 AND status='draft'",job_id)
+        await q.message.reply_text("پیش‌نویس لغو شد." if changed else "این پیش‌نویس قابل لغو نیست.")
+    elif data.startswith("owner_broadcast_now:") or data.startswith("owner_broadcast_schedule:"):
+        if not OWNER_ID or tg != OWNER_ID:
+            await q.answer("فقط مالک اجازه این کار رو دارد.", show_alert=True); return
+        job_id=int(data.split(":",1)[1])
+        job=await p.fetchrow("SELECT * FROM owner_broadcasts WHERE id=$1 AND status='draft'",job_id)
+        if not job:
+            await q.message.reply_text("این پیش‌نویس پیدا نشد یا قبلاً استفاده شده."); return
+        if data.startswith("owner_broadcast_now:"):
+            await p.execute("UPDATE owner_broadcasts SET status='queued',scheduled_at=$2 WHERE id=$1 AND status='draft'",job_id,int(datetime.now(timezone.utc).timestamp()))
+            await q.message.reply_text("✅ ارسال همگانی در صف قرار گرفت.")
+        else:
+            await p.execute("UPDATE owner_broadcasts SET status='scheduled' WHERE id=$1 AND status='draft'",job_id)
+            await set_state(tg,"owner_broadcast_time",str(job_id))
+            await q.message.reply_text("⏰ زمان ارسال رو به وقت ایران بفرست؛ قالب: 1405-10-12 18:30")
     elif data == "owner_post_start":
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("فقط مالک اجازه انتشار پست دارد.", show_alert=True); return
@@ -2826,9 +2873,43 @@ async def whisper_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
 
 
+async def capture_owner_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message=update.effective_message; user=update.effective_user
+    if not message or not user or user.id != OWNER_ID or not OWNER_ID: return
+    u=await get_user(user.id)
+    if not u or u.get("state") != "owner_broadcast_content": return
+    if message.text and message.text.strip() in ("لغو","انصراف"):
+        await reset_section_state(user.id); await message.reply_text("ارسال همگانی لغو شد.",reply_markup=HOME); return
+    p=await db()
+    row=await p.fetchrow("INSERT INTO owner_broadcasts(source_chat_id,source_message_id,status) VALUES($1,$2,'draft') RETURNING id",message.chat_id,message.message_id)
+    await reset_section_state(user.id)
+    job_id=row["id"]
+    await message.reply_text("محتوا دریافت شد. روش ارسال رو انتخاب کن:",reply_markup=kb([[("🚀 ارسال فوری","owner_broadcast_now:"+str(job_id))],[("⏰ زمان‌بندی","owner_broadcast_schedule:"+str(job_id))],[("❌ لغو","owner_broadcast_cancel:"+str(job_id))]]))
+
+async def owner_broadcast_worker(application: Application):
+    while True:
+        try:
+            p=await db(); now=int(datetime.now(timezone.utc).timestamp())
+            due=await p.fetch("SELECT * FROM owner_broadcasts WHERE status IN ('queued','scheduled') AND scheduled_at IS NOT NULL AND scheduled_at<=$1 ORDER BY scheduled_at,id LIMIT 3",now)
+            for job in due:
+                claimed=await p.execute("UPDATE owner_broadcasts SET status='sending' WHERE id=$1 AND status IN ('queued','scheduled')",job["id"])
+                if not claimed: continue
+                users=await p.fetch("SELECT tg_id FROM users ORDER BY tg_id"); sent=failed=0
+                for target in users:
+                    try:
+                        await application.bot.copy_message(chat_id=target["tg_id"],from_chat_id=job["source_chat_id"],message_id=job["source_message_id"]); sent+=1
+                    except Exception as exc:
+                        failed+=1; log.info("Broadcast %s failed for %s: %s",job["id"],target["tg_id"],exc)
+                    await asyncio.sleep(0.05)
+                await p.execute("UPDATE owner_broadcasts SET status='done',sent_count=$2,failed_count=$3 WHERE id=$1",job["id"],sent,failed)
+                await application.bot.send_message(OWNER_ID,"📨 گزارش ارسال همگانی #"+str(job["id"])+"\n✅ موفق: "+str(sent)+"\n⚠️ ناموفق: "+str(failed))
+        except Exception: log.exception("Owner broadcast worker iteration failed")
+        await asyncio.sleep(5)
+
 async def _ramure_post_init(application: Application):
     # Initialize MariaDB schema and migrations before polling starts.
     await db()
+    application.create_task(owner_broadcast_worker(application), name="owner-broadcast-worker")
     log.info("RAMURE bot initialized; polling is starting")
 
 
@@ -2840,6 +2921,7 @@ def main():
     application.add_handler(CommandHandler("myid", myid))
     application.add_handler(CommandHandler("owner", owner_panel))
     application.add_handler(CommandHandler("profile", profile))
+    application.add_handler(MessageHandler(filters.ALL, capture_owner_broadcast), group=-1)
     application.add_handler(CallbackQueryHandler(callback))
     application.add_handler(PreCheckoutQueryHandler(handle_pre_checkout))
     application.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, handle_successful_star_payment), group=0)
