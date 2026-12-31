@@ -992,9 +992,14 @@ async def direct_inbox_menu(update, context):
 async def mylink(update, context):
     tg=update.effective_user.id; u=await get_user(tg)
     if not u["alias"]:
-        await update.effective_message.reply_text("اول پروفایلت رو کامل کن."); return
+        await update.effective_message.reply_text("برای ساخت لینک ناشناس، اول پروفایلت رو از بخش «👤 پروفایل من» کامل کن.", reply_markup=HOME); return
     link=f"https://t.me/{BOT_USERNAME}?start={u['link_token']}"
-    await update.effective_message.reply_text("🔗 لینک ناشناس تو:\n"+link+"\n\nهرکس بازش کنه می‌تونه بدون نمایش هویتش برات پیام بذاره.")
+    await update.effective_message.reply_text(
+        "🔗 لینک اختصاصی پیام ناشناس تو\n\n"+link+
+        "\n\nاین لینک رو برای دیگران بفرست. هرکس واردش بشه می‌تونه بدون نمایش نام و آیدی تلگرامش برات پیام بفرسته. "
+        "پاسخ‌هات هم از همین مسیر قابل ارسالن.\n\n🔒 هویت فرستنده برای گیرنده نمایش داده نمی‌شه.",
+        reply_markup=kb([[("🔄 نمایش دوباره لینک","mylink")],[("🏠 منوی اصلی","home")]])
+    )
 
 async def support_menu(update, context):
     tg=update.effective_user.id; p=await db()
