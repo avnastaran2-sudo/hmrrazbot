@@ -2484,7 +2484,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("برای ارسال درخواست چت به ۱ الماس نیاز داری. از بخش «💎 موجودی» می‌تونی موجودی‌ات رو افزایش بدی یا VIP بخری.")
             return
         await p.execute("INSERT INTO requests(sender,receiver) VALUES($1,$2) ON CONFLICT(sender,receiver) DO UPDATE SET status='pending',created_at=now()",tg,other)
-        await q.message.reply_text("درخواست چت فرستاده شد 🌙"+(" به‌دلیل دسترسی ویژه یا VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."))
+        await q.message.reply_text("درخواست چت فرستاده شد 🌙"+(" با اشتراک VIP الماسی کسر نشد." if vip_free and tg != OWNER_ID else " هزینه‌ای از الماس کسر نشد." if tg == OWNER_ID else " ۱ الماس مصرف شد."))
         try:
             await context.bot.send_message(other,"💬 یک درخواست چت ناشناس داری.",reply_markup=kb([[("مشاهده درخواست‌ها","requests")]]))
         except Exception:
