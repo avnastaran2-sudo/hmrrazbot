@@ -18,8 +18,13 @@ MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
 MYSQL_USER = os.environ["MYSQL_USER"]
 MYSQL_PASSWORD = os.environ["MYSQL_PASSWORD"]
 MYSQL_DATABASE = os.environ["MYSQL_DATABASE"]
-ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+ADMIN_ID_LIST = [int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()]
+ADMIN_IDS = set(ADMIN_ID_LIST)
+OWNER_ID = int(os.getenv("OWNER_ID", str(ADMIN_ID_LIST[0] if ADMIN_ID_LIST else 0)))
 BOT_USERNAME = os.getenv("BOT_USERNAME", "RAMUREBOT")
+TON_WALLET_ADDRESS = os.getenv("TON_WALLET_ADDRESS", "").strip()
+RIAL_CARD_NUMBER = os.getenv("RIAL_CARD_NUMBER", "").strip()
+RIAL_CARD_HOLDER = os.getenv("RIAL_CARD_HOLDER", "").strip()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("RAMURE")
 pool = None
@@ -29,7 +34,8 @@ CREATE TABLE IF NOT EXISTS users (
  tg_id BIGINT PRIMARY KEY, alias VARCHAR(120), public_id VARCHAR(16) UNIQUE, age INT, city VARCHAR(255), latitude DOUBLE NULL, longitude DOUBLE NULL,
  bio TEXT DEFAULT '', interests TEXT DEFAULT '', gender VARCHAR(40) DEFAULT '', photo_id TEXT,
  state VARCHAR(80) DEFAULT '', state_data TEXT DEFAULT '', link_token VARCHAR(80) UNIQUE,
- online_at DATETIME DEFAULT CURRENT_TIMESTAMP, hidden TINYINT(1) DEFAULT 0, profile_scope VARCHAR(16) DEFAULT 'public', verified TINYINT(1) DEFAULT 0, status_text VARCHAR(120) DEFAULT '',
+ online_at DATETIME DEFAULT CURRENT_TIMESTAMP, hidden TINYINT(1) DEFAULT 0, profile_scope VARCHAR(16) DEFAULT 'public', verified TINYINT(1) DEFAULT 0, status_text VARCHAR(120) DEFAULT '', diamonds BIGINT NOT NULL DEFAULT 0,
+ referral_token VARCHAR(32) NULL UNIQUE,
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS requests (
@@ -124,6 +130,27 @@ CREATE TABLE IF NOT EXISTS daily_missions (
 ) ENGINE=InnoDB;
 """
 
+CREATE TABLE IF NOT EXISTS diamond_transactions (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, amount BIGINT NOT NULL,
+ kind VARCHAR(40) NOT NULL, reference_key VARCHAR(120) NOT NULL UNIQUE, note VARCHAR(500) DEFAULT '',
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP, INDEX diamond_tx_user_idx(user_id,created_at),
+ FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS diamond_referrals (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, referrer_id BIGINT NOT NULL, referred_id BIGINT NOT NULL UNIQUE,
+ created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY(referrer_id) REFERENCES users(tg_id) ON DELETE CASCADE,
+ FOREIGN KEY(referred_id) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS diamond_topups (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, public_id VARCHAR(16), method VARCHAR(10) NOT NULL,
+ amount_diamonds BIGINT NOT NULL, amount_ton DECIMAL(20,8) NULL, amount_rial BIGINT NULL,
+ receipt_file_id TEXT NOT NULL, receipt_type VARCHAR(12) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending',
+ admin_id BIGINT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, reviewed_at DATETIME NULL,
+ INDEX diamond_topups_status_idx(status,created_at), FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+
 def kb(rows):
     return InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d) for t,d in row] for row in rows])
 
@@ -139,6 +166,7 @@ HOME = ReplyKeyboardMarkup([
     [KeyboardButton("🖤 رازخانه"), KeyboardButton("📝 دیوار اجتماعی")],
     [KeyboardButton("🎭 بازی‌ها"), KeyboardButton("🏆 امتیازها")],
     [KeyboardButton("🕵️ ردپا"), KeyboardButton("💞 سازگاری")],
+    [KeyboardButton("💎 موجودی")],
     [KeyboardButton("🕰 نامه آینده"), KeyboardButton("⏳ پیام محوشونده")],
     [KeyboardButton("🛑 قطع گفتگو")]
 ], resize_keyboard=True, is_persistent=True)
@@ -230,7 +258,9 @@ async def db():
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS points INT NOT NULL DEFAULT 0",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_scope VARCHAR(16) DEFAULT 'public'",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS personality VARCHAR(80) DEFAULT ''",
-                    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS disappear_seconds INT NOT NULL DEFAULT 0"
+                    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS disappear_seconds INT NOT NULL DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS diamonds BIGINT NOT NULL DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_token VARCHAR(32) NULL UNIQUE"
                 ]:
                     await cur.execute(migration)
     return pool
@@ -241,9 +271,11 @@ async def get_user(tg):
 
 async def ensure_user(tg):
     p = await db()
-    await p.execute("INSERT INTO users(tg_id,link_token) VALUES($1,$2) ON CONFLICT(tg_id) DO NOTHING",
-                    tg, secrets.token_urlsafe(9))
-    await p.execute("UPDATE users SET online_at=now(), public_id=COALESCE(public_id,$2) WHERE tg_id=$1", tg, "HR"+secrets.token_hex(5).upper())
+    created = await p.execute("INSERT INTO users(tg_id,link_token,referral_token) VALUES($1,$2,$3) ON CONFLICT(tg_id) DO NOTHING",
+                    tg, secrets.token_urlsafe(9), secrets.token_urlsafe(12))
+    await p.execute("UPDATE users SET online_at=now(), public_id=COALESCE(public_id,$2), referral_token=COALESCE(referral_token,$3) WHERE tg_id=$1", tg, "HR"+secrets.token_hex(5).upper(), secrets.token_urlsafe(12))
+    await add_diamonds(tg, 20, "welcome", "welcome:"+str(tg), "هدیه یک‌باره ورود")
+    return bool(created)
 
 async def send_home(update, text="🌙 به RAMURE خوش اومدی.\n\nاینجا قراره آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی؛\nبدون نیاز به معرفی واقعی، بدون قضاوت و با حفظ حریم خصوصیت.\n\nگاهی یک گفت‌وگوی ساده، شروع یک اتفاق متفاوت می‌شه.\n\nآماده‌ای؟ 🖤"):
     target = update.effective_message
@@ -251,7 +283,7 @@ async def send_home(update, text="🌙 به RAMURE خوش اومدی.\n\nاین�
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
-    await ensure_user(tg)
+    is_new_user = await ensure_user(tg)
     await deliver_capsules(tg, context)
     # Notify only configured owner/admin accounts whenever someone starts the bot.
     if tg not in ADMIN_IDS and ADMIN_IDS:
@@ -265,6 +297,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 log.warning("Could not notify admin %s about /start", admin_id)
     if context.args:
         token = context.args[0]
+        if token.startswith("ref_") and is_new_user:
+            await apply_referral(tg, token[4:])
         p = await db()
         owner = await p.fetchrow("SELECT tg_id,alias FROM users WHERE link_token=$1 AND hidden=false", token)
         if owner and owner["tg_id"] != tg:
