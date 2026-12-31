@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 import re
 import asyncmy
 from asyncmy.cursors import DictCursor
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove, LabeledPrice
 from telegram.constants import ParseMode
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, PreCheckoutQueryHandler, MessageHandler, ContextTypes, filters
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 MYSQL_HOST = os.getenv("MYSQL_HOST", "localhost")
@@ -149,6 +149,13 @@ CREATE TABLE IF NOT EXISTS support_ticket_messages (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, ticket_id BIGINT NOT NULL, sender_id BIGINT NOT NULL,
  sender_role VARCHAR(12) NOT NULL, body TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  INDEX support_messages_idx(ticket_id,id), FOREIGN KEY(ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS telegram_star_topups (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, payload VARCHAR(128) NOT NULL UNIQUE,
+ amount_diamonds BIGINT NOT NULL, amount_stars BIGINT NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'pending',
+ telegram_charge_id VARCHAR(255) NULL UNIQUE, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, paid_at DATETIME NULL,
+ INDEX star_topups_user_idx(user_id,created_at),
+ FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS diamond_topups (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, public_id VARCHAR(16), method VARCHAR(10) NOT NULL,
@@ -307,6 +314,87 @@ def fmt_ton(value):
     return format(value.normalize(), "f")
 
 
+async def handle_pre_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.pre_checkout_query
+    try:
+        p = await db()
+        order = await p.fetchrow(
+            "SELECT user_id,amount_diamonds,amount_stars,status FROM telegram_star_topups WHERE payload=$1",
+            query.invoice_payload
+        )
+        valid = (
+            order and int(order["user_id"]) == int(query.from_user.id)
+            and order["status"] == "pending" and query.currency == "XTR"
+            and int(query.total_amount) == int(order["amount_stars"])
+            and int(order["amount_diamonds"]) >= 30
+            and int(order["amount_stars"]) == int(order["amount_diamonds"])
+        )
+        if valid:
+            await query.answer(ok=True)
+        else:
+            await query.answer(ok=False, error_message="این فاکتور معتبر یا قابل پرداخت نیست. دوباره از بخش موجودی اقدام کن.")
+    except Exception:
+        log.exception("Stars pre-checkout validation failed")
+        await query.answer(ok=False, error_message="فعلاً امکان بررسی پرداخت وجود نداره؛ کمی بعد دوباره تلاش کن.")
+
+
+async def handle_successful_star_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    payment = message.successful_payment
+    tg = update.effective_user.id
+    if payment.currency != "XTR":
+        await message.reply_text("پرداخت با ارز نامعتبر دریافت شد؛ با پشتیبانی تماس بگیر.")
+        return
+    p = await db()
+    async with p.raw.acquire() as conn:
+        await conn.begin()
+        try:
+            async with conn.cursor(DictCursor) as cur:
+                await cur.execute(
+                    "SELECT * FROM telegram_star_topups WHERE payload=%s FOR UPDATE",
+                    (payment.invoice_payload,)
+                )
+                order = await cur.fetchone()
+                if not order or int(order["user_id"]) != int(tg):
+                    await conn.rollback()
+                    await message.reply_text("فاکتور پیدا نشد یا متعلق به این حساب نیست؛ با پشتیبانی تماس بگیر.")
+                    return
+                if order["status"] == "paid":
+                    await conn.commit()
+                    await message.reply_text("این پرداخت قبلاً ثبت شده؛ موجودی دوباره شارژ نمی‌شه.")
+                    return
+                if (order["status"] != "pending"
+                    or int(order["amount_stars"]) != int(payment.total_amount)
+                    or int(order["amount_diamonds"]) != int(payment.total_amount)):
+                    await conn.rollback()
+                    await message.reply_text("اطلاعات پرداخت با سفارش مطابقت نداره؛ با پشتیبانی تماس بگیر.")
+                    return
+                charge_id = payment.telegram_payment_charge_id
+                await cur.execute(
+                    "INSERT IGNORE INTO diamond_transactions(user_id,amount,kind,reference_key,note) VALUES(%s,%s,'topup_stars',%s,%s)",
+                    (tg, order["amount_diamonds"], "stars:"+charge_id, "شارژ با Telegram Stars")
+                )
+                if cur.rowcount == 1:
+                    await cur.execute(
+                        "UPDATE users SET diamonds=diamonds+%s WHERE tg_id=%s",
+                        (order["amount_diamonds"], tg)
+                    )
+                await cur.execute(
+                    "UPDATE telegram_star_topups SET status='paid',telegram_charge_id=%s,paid_at=NOW() WHERE id=%s AND status='pending'",
+                    (charge_id, order["id"])
+                )
+            await conn.commit()
+            await message.reply_text(
+                "✅ پرداخت استارز با موفقیت ثبت شد.\n"
+                +str(order["amount_diamonds"])+" الماس به موجودی‌ات اضافه شد.",
+                reply_markup=HOME
+            )
+        except Exception:
+            await conn.rollback()
+            log.exception("Stars payment fulfillment failed for user %s", tg)
+            await message.reply_text("پرداخت دریافت شد، اما ثبت شارژ با خطا روبه‌رو شد. رسید پرداختت محفوظ است؛ با پشتیبانی تماس بگیر.")
+
+
 async def add_diamonds(tg, amount, kind, reference_key, note=""):
     if amount <= 0:
         raise ValueError("مقدار الماس باید مثبت باشد.")
@@ -417,6 +505,7 @@ async def diamond_add_menu(update, context):
         "➕ افزایش موجودی\n\nروش پرداخت رو انتخاب کن. مبلغ بر اساس تعداد الماس محاسبه می‌شه و بعد از پرداخت، رسید برای بررسی ارسال می‌شه.",
         reply_markup=kb([[("💠 پرداخت با TON", "topup:ton")],
                          [("💳 پرداخت ریالی", "topup:rial")],
+                         [("⭐ پرداخت با استارز", "topup:stars")],
                          [("↩️ بازگشت به کیف الماس", "diamonds")],
                          [("🏠 منوی اصلی", "home")]])
     )
@@ -713,7 +802,32 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await end_chat(update, context)
             return
     p = await db()
-    if state in ("diamond_amount_ton", "diamond_amount_rial"):
+    if state == "diamond_amount_stars":
+        if not value.isdigit() or int(value) < 30:
+            await update.message.reply_text("تعداد باید عدد صحیح و حداقل ۳۰ الماس باشه.")
+            return
+        amount = int(value)
+        payload = "ramure-stars-"+secrets.token_urlsafe(24)
+        await p.execute(
+            "INSERT INTO telegram_star_topups(user_id,payload,amount_diamonds,amount_stars) VALUES($1,$2,$3,$4)",
+            tg, payload, amount, amount
+        )
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        try:
+            await context.bot.send_invoice(
+                chat_id=tg,
+                title="شارژ الماس RAMURE",
+                description=str(amount)+" الماس برای موجودی RAMURE",
+                payload=payload,
+                provider_token="",
+                currency="XTR",
+                prices=[LabeledPrice(label=str(amount)+" الماس", amount=amount)]
+            )
+        except Exception:
+            log.exception("Could not create Telegram Stars invoice for user %s", tg)
+            await p.execute("UPDATE telegram_star_topups SET status='failed' WHERE payload=$1 AND status='pending'", payload)
+            await update.message.reply_text("ساخت فاکتور استارز ناموفق بود؛ کمی بعد دوباره تلاش کن.", reply_markup=HOME)
+    elif state in ("diamond_amount_ton", "diamond_amount_rial"):
         if not value.isdigit() or int(value) < 30 :
             await update.message.reply_text("تعداد باید عدد صحیح و حداقل ۳۰ الماس باشه.")
             return
@@ -1260,6 +1374,9 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "topup:rial":
         await set_state(tg, "diamond_amount_rial")
         await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). مبلغ ریالی خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
+    elif data == "topup:stars":
+        await set_state(tg, "diamond_amount_stars")
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). هر الماس = ۱ استارز؛ فاکتور پرداخت تلگرام برات ارسال می‌شه.", reply_markup=ReplyKeyboardRemove())
     elif data == "diamond_transfer":
         if tg != OWNER_ID:
             await q.message.reply_text("فقط مالک اجازه انتقال موجودی داره.")
@@ -1847,6 +1964,8 @@ def main():
     application.add_handler(CommandHandler("myid", myid))
     application.add_handler(CommandHandler("profile", profile))
     application.add_handler(CallbackQueryHandler(callback))
+    application.add_handler(PreCheckoutQueryHandler(handle_pre_checkout))
+    application.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, handle_successful_star_payment), group=0)
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text), group=0)
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, relay), group=1)
     application.add_handler(MessageHandler(filters.LOCATION, on_location), group=0)
