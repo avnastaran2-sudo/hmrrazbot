@@ -7,9 +7,9 @@ from datetime import datetime, timezone
 
 import asyncmy
 from asyncmy.cursors import DictCursor
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove, LabeledPrice
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove, LabeledPrice, InlineQueryResultArticle, InputTextMessageContent
 from telegram.constants import ParseMode
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, PreCheckoutQueryHandler, MessageHandler, ContextTypes, filters
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, PreCheckoutQueryHandler, MessageHandler, InlineQueryHandler, ChosenInlineResultHandler, ContextTypes, filters
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 MYSQL_HOST = os.getenv("MYSQL_HOST", "localhost")
@@ -206,6 +206,11 @@ CREATE TABLE IF NOT EXISTS owner_archive (
  source_key VARCHAR(190) NULL UNIQUE,
  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  INDEX owner_archive_type_idx(record_type,id), INDEX owner_archive_user_idx(user_id,id)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS whisper_queue (
+ token CHAR(32) PRIMARY KEY, sender_id BIGINT NOT NULL, target_id BIGINT NOT NULL, body TEXT NOT NULL,
+ status VARCHAR(16) NOT NULL DEFAULT 'pending', created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+ INDEX whisper_created_idx(created_at), INDEX whisper_target_idx(target_id,status)
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS vip_orders (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, public_id VARCHAR(16), plan_code VARCHAR(12) NOT NULL,
@@ -2494,6 +2499,113 @@ async def admin_reports(update, context):
     post_rows=await p.fetch("SELECT * FROM social_post_reports ORDER BY id DESC LIMIT 20")
 
 
+async def whisper_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Inline-mode whisper: works in groups where RAMURE is not a member."""
+    query = update.inline_query
+    if not query:
+        return
+    match = re.fullmatch(r"(?s)(.{1,500}?)\\s+@(\\d{5,20})", (query.query or "").strip())
+    if not match:
+        hint = InlineQueryResultArticle(
+            id="whisper-help",
+            title="نجوا با RAMURE",
+            description="بنویس: متن پیام @آیدی‌عددی",
+            input_message_content=InputTextMessageContent("🔒 برای ارسال نجوا، در حالت نوشتن پیام عبارت @RAMUREBOT متن پیام @آیدی‌عددی را وارد کن.")
+        )
+        await query.answer([hint], cache_time=1, is_personal=True)
+        return
+    body = match.group(1).strip()
+    target_id = int(match.group(2))
+    sender_id = int(query.from_user.id)
+    if not body or len(body) > 500 or contains_external_contact(body):
+        await query.answer([], cache_time=1, is_personal=True)
+        return
+    if sender_id == target_id:
+        await query.answer([], cache_time=1, is_personal=True)
+        return
+    if not await sponsor_member(context.bot, sender_id):
+        result = InlineQueryResultArticle(
+            id="whisper-sponsor",
+            title="ابتدا عضو کانال RAMURE شو",
+            description="برای استفاده از نجوا، عضویت در کانال اسپانسر لازمه.",
+            input_message_content=InputTextMessageContent("🔒 برای استفاده از نجوا، ابتدا در کانال RAMURE عضو شو و دوباره تلاش کن.")
+        )
+        await query.answer([result], cache_time=1, is_personal=True)
+        return
+    p = await db()
+    sender = await get_user(sender_id)
+    target = await get_user(target_id)
+    if not sender or not sender.get("alias"):
+        result = InlineQueryResultArticle(
+            id="whisper-start",
+            title="ابتدا ربات RAMURE را Start کن",
+            description="حساب و پروفایل RAMURE باید ساخته شده باشد.",
+            input_message_content=InputTextMessageContent("برای استفاده از نجوا، ابتدا ربات RAMURE را Start کن.")
+        )
+        await query.answer([result], cache_time=1, is_personal=True)
+        return
+    if not target or not target.get("alias") or target.get("hidden"):
+        await query.answer([], cache_time=1, is_personal=True)
+        return
+    blocked = await p.fetchval(
+        "SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))",
+        sender_id, target_id
+    )
+    if blocked:
+        await query.answer([], cache_time=1, is_personal=True)
+        return
+    await p.execute("DELETE FROM whisper_queue WHERE created_at < DATE_SUB(NOW(), INTERVAL 1 DAY)")
+    token = secrets.token_hex(16)
+    await p.execute(
+        "INSERT INTO whisper_queue(token,sender_id,target_id,body) VALUES($1,$2,$3,$4)",
+        token, sender_id, target_id, body
+    )
+    result = InlineQueryResultArticle(
+        id=token,
+        title="🔒 ارسال نجوا به‌صورت خصوصی",
+        description="متن پیام در گروه نمایش داده نمی‌شود؛ فقط به دایرکت گیرنده می‌رود.",
+        input_message_content=InputTextMessageContent("🔒 یک نجوا از طریق RAMURE ارسال شد.")
+    )
+    await query.answer([result], cache_time=0, is_personal=True)
+
+
+async def whisper_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chosen = update.chosen_inline_result
+    if not chosen or not re.fullmatch(r"[0-9a-f]{32}", chosen.result_id or ""):
+        return
+    sender_id = int(chosen.from_user.id)
+    p = await db()
+    row = await p.fetchrow(
+        "SELECT * FROM whisper_queue WHERE token=$1 AND sender_id=$2 AND status='pending'",
+        chosen.result_id, sender_id
+    )
+    if not row:
+        return
+    await p.execute("UPDATE whisper_queue SET status='sending' WHERE token=$1 AND status='pending'", chosen.result_id)
+    try:
+        if not await sponsor_member(context.bot, int(row["target_id"])):
+            await context.bot.send_message(sender_id, "نجوا ارسال نشد؛ گیرنده باید عضو کانال RAMURE باشد.")
+            await p.execute("UPDATE whisper_queue SET status='failed' WHERE token=$1", chosen.result_id)
+            return
+        await context.bot.send_message(
+            chat_id=int(row["target_id"]),
+            text="💬 <b>یک نجوا از طریق RAMURE</b>\n\n" + esc(row["body"]),
+            parse_mode=ParseMode.HTML
+        )
+        await p.execute("UPDATE whisper_queue SET status='sent',body='' WHERE token=$1", chosen.result_id)
+        try:
+            await context.bot.send_message(sender_id, "✅ نجوا به‌صورت خصوصی ارسال شد.")
+        except Exception:
+            pass
+    except Exception:
+        log.exception("Whisper delivery failed for sender %s / target %s", sender_id, row["target_id"])
+        await p.execute("UPDATE whisper_queue SET status='failed',body='' WHERE token=$1", chosen.result_id)
+        try:
+            await context.bot.send_message(sender_id, "نجوا ارسال نشد. گیرنده باید قبلاً ربات RAMURE را Start کرده باشد و امکان دریافت پیام خصوصی از ربات را داشته باشد.")
+        except Exception:
+            pass
+
+
 async def _ramure_post_init(application: Application):
     # Initialize MariaDB schema and migrations before polling starts.
     await db()
@@ -2503,6 +2615,8 @@ async def _ramure_post_init(application: Application):
 def main():
     application = Application.builder().token(BOT_TOKEN).post_init(_ramure_post_init).build()
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(InlineQueryHandler(whisper_inline))
+    application.add_handler(ChosenInlineResultHandler(whisper_chosen))
     application.add_handler(CommandHandler("myid", myid))
     application.add_handler(CommandHandler("owner", owner_panel))
     application.add_handler(CommandHandler("profile", profile))
