@@ -496,7 +496,7 @@ async def save_vip_receipt(update, context, receipt_file_id, receipt_type):
     await owner_archive("vip_receipt", tg, u.get("public_id"), order_id,
                         "رسید VIP · روش: "+str(order.get("method"))+" · پلن: "+str(order.get("plan_code"))+
                         " · مبلغ ریالی: "+str(order.get("amount_rial"))+" · Stars: "+str(order.get("amount_stars"))+
-                        " · TON: "+str(order.get("amount_ton")), receipt_file_id, receipt_type, "vip-receipt:"+str(order_id))
+                        " · TON: "+str(order.get("amount_ton")), receipt_file_id, receipt_type, "legacy-vip:"+str(order_id))
     await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
     plan = VIP_PLANS[order["plan_code"]]
     amount = format(int(order["amount_rial"]), ",") + " ریال" if order["method"] == "rial" else str(order["amount_ton"]) + " TON"
@@ -819,7 +819,7 @@ async def save_topup_receipt(update, context, receipt_file_id, receipt_type):
     await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
     await owner_archive("diamond_receipt", tg, u.get("public_id"), order["id"],
                         "شارژ الماس · روش: "+method+" · تعداد: "+str(amount)+
-                        " · ریال: "+str(rial)+" · TON: "+str(ton), receipt_file_id, receipt_type, "diamond-receipt:"+str(order["id"]))
+                        " · ریال: "+str(rial)+" · TON: "+str(ton), receipt_file_id, receipt_type, "legacy-diamond:"+str(order["id"]))
     expected = format(rial, ",")+" ریال" if method == "rial" else fmt_ton(ton)+" TON"
     await update.effective_message.reply_text(
         "رسیدت ثبت شد.\nدرخواست #"+str(order["id"])+
@@ -1249,7 +1249,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             direct_item = await p.fetchrow("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct') RETURNING id", target, tg, value[:3000])
             sender = await get_user(tg)
-            await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد."+(" به‌خاطر VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."), reply_markup=HOME)
+            await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد."+(" به‌دلیل دسترسی ویژه یا VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."), reply_markup=HOME)
             try:
                 await context.bot.send_message(target, f"✉️ دایرکت جدید از @{esc(sender['public_id'])}:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
                     reply_markup=kb([[("↩️ پاسخ", "replyin:"+str(direct_item["id"]))]]))
@@ -1334,7 +1334,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif state == "support_new":
         ticket=await p.fetchrow("INSERT INTO support_tickets(user_id) VALUES($1) RETURNING id",tg)
         ticket_message = await p.fetchrow("INSERT INTO support_ticket_messages(ticket_id,sender_id,sender_role,body) VALUES($1,$2,'user',$3) RETURNING id",ticket["id"],tg,value[:3000])
-        await owner_archive("ticket_message", tg, u.get("public_id"), ticket["id"], "تیکت جدید · "+value[:3000], source_key="ticket-message:"+str(ticket_message["id"]))
+        await owner_archive("ticket_message", tg, u.get("public_id"), ticket["id"], "تیکت جدید · "+value[:3000], source_key="legacy-ticket-message:"+str(ticket_message["id"]))
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1",tg)
         me=await get_user(tg)
         await update.message.reply_text("تیکت پشتیبانی #"+str(ticket["id"])+" ثبت شد؛ پاسخ‌ها در همین بخش می‌مونن.",reply_markup=HOME)
@@ -2106,7 +2106,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("برای ارسال درخواست چت به ۱ الماس نیاز داری. از بخش «💎 موجودی» می‌تونی موجودی‌ات رو افزایش بدی یا VIP بخری.")
             return
         await p.execute("INSERT INTO requests(sender,receiver) VALUES($1,$2) ON CONFLICT(sender,receiver) DO UPDATE SET status='pending',created_at=now()",tg,other)
-        await q.message.reply_text("درخواست چت فرستاده شد 🌙"+(" VIP فعاله؛ الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."))
+        await q.message.reply_text("درخواست چت فرستاده شد 🌙"+(" به‌دلیل دسترسی ویژه یا VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."))
         try:
             await context.bot.send_message(other,"💬 یک درخواست چت ناشناس داری.",reply_markup=kb([[("مشاهده درخواست‌ها","requests")]]))
         except Exception:
