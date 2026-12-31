@@ -121,6 +121,7 @@ jobs:
           zip -r RAMURE-bot.zip . \
             -x ".git/*" \
                "__pycache__/*" \
+               ".ruff_cache/*" \
                "*.pyc" \
                ".env" \
                ".env.*"
