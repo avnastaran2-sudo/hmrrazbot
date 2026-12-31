@@ -597,13 +597,67 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not value:
         return
     if not state:
-        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "💚 درخواست‌های دوستی": friend_requests_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "🛑 قطع گفتگو": end_chat}
+        menu = {"👤 پروفایل من": profile, "🔎 پیدا کردن آدم‌ها": discover, "🆔 جستجوی آیدی": lookup_profile, "💌 درخواست‌های چت": requests_menu, "📥 صندوق پیام": inbox_menu, "🔗 لینک ناشناس من": mylink, "⚙️ تنظیمات": settings, "👥 دوستان": friends_menu, "💚 درخواست‌های دوستی": friend_requests_menu, "📜 تاریخچه چت": history_menu, "🎲 چت تصادفی": random_chat, "❓ سؤال روز": daily_question, "💡 شروع مکالمه": conversation_starter, "🖤 رازخانه": confession_board, "📝 دیوار اجتماعی": social_hub, "🎭 بازی‌ها": games_hub, "🏆 امتیازها": leaderboard, "🕵️ ردپا": footprint, "💞 سازگاری": compatibility_start, "🕰 نامه آینده": capsule_start, "⏳ پیام محوشونده": disappearing_menu, "💎 موجودی": diamonds_menu, "🛑 قطع گفتگو": end_chat}
         if value in menu:
             context.user_data["skip_relay"] = True
             await menu[value](update, context)
             return
     p = await db()
-    if state == "set_alias":
+    if state in ("diamond_amount_ton", "diamond_amount_rial"):
+        if not value.isdigit() or int(value) < 16 or int(value) > 1000000000:
+            await update.message.reply_text("تعداد باید عدد صحیح و حداقل ۱۶ الماس باشه.")
+            return
+        amount = int(value)
+        method = "ton" if state.endswith("_ton") else "rial"
+        await p.execute("UPDATE users SET state=$2,state_data='' WHERE tg_id=$1", tg, "diamond_receipt:"+method+":"+str(amount))
+        expected = format(rial_price(amount), ",")+" ریال" if method == "rial" else fmt_ton(ton_price(amount))+" TON"
+        if method == "rial":
+            destination = "شماره کارت: "+(RIAL_CARD_NUMBER or "در تنظیمات هاست ثبت نشده")+"
+به نام: "+(RIAL_CARD_HOLDER or "—")
+        else:
+            destination = "آدرس کیف پول TON:
+"+(TON_WALLET_ADDRESS or "در تنظیمات هاست ثبت نشده")
+        await update.message.reply_text(
+            "💎 تعداد: "+str(amount)+" الماس
+مبلغ دقیق: "+expected+"
+
+"+destination+
+            "
+
+بعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.",
+            reply_markup=ReplyKeyboardRemove()
+        )
+    elif state == "owner_transfer_public":
+        if tg != OWNER_ID:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("دسترسی مالک لازم است.", reply_markup=HOME)
+            return
+        target = await resolve_user_ref(value)
+        if not target:
+            await update.message.reply_text("شناسه عمومی معتبر مثل HR12AB34 رو وارد کن.")
+            return
+        await p.execute("UPDATE users SET state='owner_transfer_amount',state_data=$2 WHERE tg_id=$1", tg, str(target["tg_id"]))
+        await update.message.reply_text("کاربر @"+str(target.get("public_id") or "—")+" انتخاب شد. تعداد الماس رو وارد کن.")
+    elif state == "owner_transfer_amount":
+        if tg != OWNER_ID:
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await update.message.reply_text("دسترسی مالک لازم است.", reply_markup=HOME)
+            return
+        if not value.isdigit() or int(value) < 1 or int(value) > 1000000000:
+            await update.message.reply_text("تعداد باید عدد صحیح و بیشتر از صفر باشه.")
+            return
+        target_id = int(u["state_data"])
+        amount = int(value)
+        await add_diamonds(target_id, amount, "owner_transfer", "owner:"+str(tg)+":"+secrets.token_hex(8), "انتقال مستقیم توسط مالک")
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        target = await get_user(target_id)
+        balance = await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", target_id)
+        await update.message.reply_text(str(amount)+" الماس برای @"+str(target.get("public_id") or "—")+" ثبت شد. موجودی فعلی: "+str(balance), reply_markup=HOME)
+        try:
+            await context.bot.send_message(target_id, "💎 "+str(amount)+" الماس از طرف مالک به حسابت اضافه شد.")
+        except Exception:
+            pass
+    elif state == "set_alias":
         if len(value) > 30:
             await update.message.reply_text("اسم مستعار حداکثر ۳۰ کاراکتر باشه.")
             return
@@ -791,11 +845,26 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tg = update.effective_user.id
     await ensure_user(tg)
     u = await get_user(tg)
+    if u and (u.get("state") or "").startswith("diamond_receipt:"):
+        context.user_data["skip_relay"] = True
+        await save_topup_receipt(update, context, update.message.photo[-1].file_id, "photo")
+        return
     if u and u["state"] in ("edit_photo", "set_photo"):
         context.user_data["skip_relay"] = True
         p = await db()
         await p.execute("UPDATE users SET photo_id=$2,state='' WHERE tg_id=$1", tg, update.message.photo[-1].file_id)
         await update.message.reply_text("عکس پروفایلت ذخیره شد. 🌙", reply_markup=HOME)
+
+async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    tg = update.effective_user.id
+    await ensure_user(tg)
+    u = await get_user(tg)
+    if u and (u.get("state") or "").startswith("diamond_receipt:"):
+        context.user_data["skip_relay"] = True
+        await save_topup_receipt(update, context, update.message.document.file_id, "document")
+    else:
+        await update.message.reply_text("برای این بخش، فایل سندی دریافت نمی‌شه.", reply_markup=HOME)
+
 
 async def discover(update, context):
     tg = update.effective_user.id
@@ -1487,6 +1556,7 @@ def main():
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.LOCATION & ~filters.COMMAND,on_location))
     app.add_handler(MessageHandler(filters.PHOTO & ~filters.COMMAND,on_photo))
+    app.add_handler(MessageHandler(filters.Document.ALL & ~filters.COMMAND,on_document))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,on_text))
     app.add_handler(MessageHandler(~filters.COMMAND,relay),group=1)
     app.run_polling(drop_pending_updates=True)
