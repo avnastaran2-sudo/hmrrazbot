@@ -2881,6 +2881,7 @@ async def capture_owner_broadcast(update: Update, context: ContextTypes.DEFAULT_
     u=await get_user(user.id)
     if not u or u.get("state") != "owner_broadcast_content": return
     context.user_data["skip_broadcast_capture"]=True
+    context.user_data["skip_relay"]=True
     if message.text and message.text.strip() in ("لغو","انصراف"):
         await reset_section_state(user.id); await message.reply_text("ارسال همگانی لغو شد.",reply_markup=HOME); return
     p=await db()
