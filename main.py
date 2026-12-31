@@ -2564,7 +2564,7 @@ async def whisper_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
         id=token,
         title="🔒 ارسال نجوا به‌صورت خصوصی",
         description="متن پیام در گروه نمایش داده نمی‌شود؛ فقط به دایرکت گیرنده می‌رود.",
-        input_message_content=InputTextMessageContent("🔒 یک نجوا از طریق RAMURE ارسال شد.")
+        input_message_content=InputTextMessageContent("🔒")
     )
     await query.answer([result], cache_time=0, is_personal=True)
 
