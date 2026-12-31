@@ -611,12 +611,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("UPDATE users SET state=$2,state_data='' WHERE tg_id=$1", tg, "diamond_receipt:"+method+":"+str(amount))
         expected = format(rial_price(amount), ",")+" ریال" if method == "rial" else fmt_ton(ton_price(amount))+" TON"
         if method == "rial":
-            destination = "شماره کارت: "+(RIAL_CARD_NUMBER or "در تنظیمات هاست ثبت نشده")+"\\nبه نام: "+(RIAL_CARD_HOLDER or "—")
+            destination = "شماره کارت: "+(RIAL_CARD_NUMBER or "در تنظیمات هاست ثبت نشده")+"\nبه نام: "+(RIAL_CARD_HOLDER or "—")
         else:
-            destination = "آدرس کیف پول TON:\\n"+(TON_WALLET_ADDRESS or "در تنظیمات هاست ثبت نشده")
+            destination = "آدرس کیف پول TON:\n"+(TON_WALLET_ADDRESS or "در تنظیمات هاست ثبت نشده")
         await update.message.reply_text(
-            "💎 تعداد: "+str(amount)+" الماس\\nمبلغ دقیق: "+expected+"\\n\\n"+destination+
-            "\\n\\nبعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.",
+            "💎 تعداد: "+str(amount)+" الماس\nمبلغ دقیق: "+expected+"\n\n"+destination+
+            "\n\nبعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.",
             reply_markup=ReplyKeyboardRemove()
         )
     elif state == "owner_transfer_public":
@@ -1038,13 +1038,13 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۱۶). مبلغ ریالی خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
     elif data == "diamond_transfer":
         if tg != OWNER_ID:
-            await q.answer("فقط مالک اجازه انتقال موجودی داره.", show_alert=True)
+            await q.message.reply_text("فقط مالک اجازه انتقال موجودی داره.")
             return
         await set_state(tg, "owner_transfer_public")
         await q.message.reply_text("شناسه عمومی کاربر رو وارد کن (مثلاً HR12AB34).", reply_markup=ReplyKeyboardRemove())
     elif data == "diamond_topups":
         if tg != OWNER_ID:
-            await q.answer("فقط مالک اجازه بررسی پرداخت داره.", show_alert=True)
+            await q.message.reply_text("فقط مالک اجازه بررسی پرداخت داره.")
             return
         rows = await p.fetch("SELECT id,user_id,public_id,method,amount_diamonds,amount_ton,amount_rial FROM diamond_topups WHERE status='pending' ORDER BY id DESC LIMIT 20")
         if not rows:
@@ -1066,7 +1066,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         approve = data.startswith("topupapprove:")
         order = await review_diamond_topup(order_id, tg, approve)
         if not order:
-            await q.answer("این درخواست قبلاً بررسی شده یا وجود نداره.", show_alert=True)
+            await q.message.reply_text("این درخواست قبلاً بررسی شده یا وجود نداره.")
             return
         result_text = "پرداخت تأیید شد و الماس‌ها شارژ شدند." if approve else "درخواست پرداخت رد شد؛ موجودی تغییری نکرد."
         await q.message.reply_text(result_text)
