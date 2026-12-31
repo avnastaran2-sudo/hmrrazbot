@@ -20,7 +20,7 @@ MYSQL_PASSWORD = os.environ["MYSQL_PASSWORD"]
 MYSQL_DATABASE = os.environ["MYSQL_DATABASE"]
 ADMIN_ID_LIST = [int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()]
 ADMIN_IDS = set(ADMIN_ID_LIST)
-OWNER_ID = int(os.getenv("OWNER_ID", str(ADMIN_ID_LIST[0] if ADMIN_ID_LIST else 0)))
+OWNER_ID = int(os.getenv("OWNER_ID", "").strip() or (ADMIN_ID_LIST[0] if ADMIN_ID_LIST else 0))
 BOT_USERNAME = os.getenv("BOT_USERNAME", "RAMUREBOT")
 TON_WALLET_ADDRESS = os.getenv("TON_WALLET_ADDRESS", "").strip()
 RIAL_CARD_NUMBER = os.getenv("RIAL_CARD_NUMBER", "").strip()
@@ -603,7 +603,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     p = await db()
     if state in ("diamond_amount_ton", "diamond_amount_rial"):
-        if not value.isdigit() or int(value) < 16 or int(value) > 1000000000:
+        if not value.isdigit() or int(value) < 16 :
             await update.message.reply_text("تعداد باید عدد صحیح و حداقل ۱۶ الماس باشه.")
             return
         amount = int(value)
@@ -635,7 +635,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
             await update.message.reply_text("دسترسی مالک لازم است.", reply_markup=HOME)
             return
-        if not value.isdigit() or int(value) < 1 or int(value) > 1000000000:
+        if not value.isdigit() or int(value) < 1 :
             await update.message.reply_text("تعداد باید عدد صحیح و بیشتر از صفر باشه.")
             return
         target_id = int(u["state_data"])
