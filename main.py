@@ -291,15 +291,15 @@ async def get_user(tg):
 
 
 def rial_price(diamonds):
-    if diamonds < 16:
-        raise ValueError("حداقل خرید ۱۶ الماس است.")
-    return 220000 + (diamonds - 16) * 14000
+    if diamonds < 30:
+        raise ValueError("حداقل خرید ۳۰ الماس است.")
+    return 420000 + (diamonds - 30) * 14000
 
 
 def ton_price(diamonds):
     from decimal import Decimal
-    if diamonds < 16:
-        raise ValueError("حداقل خرید ۱۶ الماس است.")
+    if diamonds < 30:
+        raise ValueError("حداقل خرید ۳۰ الماس است.")
     return Decimal(diamonds) / Decimal(160)
 
 
@@ -445,7 +445,7 @@ async def save_topup_receipt(update, context, receipt_file_id, receipt_type):
     except Exception:
         await update.effective_message.reply_text("اطلاعات درخواست ناقصه؛ دوباره از بخش موجودی شروع کن.")
         return True
-    if amount < 16 or method not in ("ton", "rial"):
+    if amount < 30 or method not in ("ton", "rial"):
         await update.effective_message.reply_text("درخواست معتبر نیست؛ دوباره از بخش موجودی شروع کن.")
         return True
     rial = rial_price(amount) if method == "rial" else None
@@ -714,8 +714,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
     p = await db()
     if state in ("diamond_amount_ton", "diamond_amount_rial"):
-        if not value.isdigit() or int(value) < 16 :
-            await update.message.reply_text("تعداد باید عدد صحیح و حداقل ۱۶ الماس باشه.")
+        if not value.isdigit() or int(value) < 30 :
+            await update.message.reply_text("تعداد باید عدد صحیح و حداقل ۳۰ الماس باشه.")
             return
         amount = int(value)
         method = "ton" if state.endswith("_ton") else "rial"
@@ -1256,10 +1256,10 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await diamond_referral_menu(update, context)
     elif data == "topup:ton":
         await set_state(tg, "diamond_amount_ton")
-        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۱۶). مبلغ TON خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). مبلغ TON خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
     elif data == "topup:rial":
         await set_state(tg, "diamond_amount_rial")
-        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۱۶). مبلغ ریالی خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). مبلغ ریالی خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
     elif data == "diamond_transfer":
         if tg != OWNER_ID:
             await q.message.reply_text("فقط مالک اجازه انتقال موجودی داره.")
