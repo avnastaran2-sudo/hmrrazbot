@@ -1,4 +1,4 @@
-# همراز | Hamraz Telegram Bot
+# RAMURE | Telegram Bot
 
 این مخزن دو روش اجرا دارد:
 
