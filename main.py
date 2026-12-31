@@ -23,7 +23,7 @@ OWNER_ID = int(os.getenv("OWNER_ID", "").strip() or (ADMIN_ID_LIST[0] if ADMIN_I
 if OWNER_ID:
     ADMIN_IDS.add(OWNER_ID)
 BOT_USERNAME = os.getenv("BOT_USERNAME", "RAMUREBOT")
-SPONSOR_CHANNEL = os.getenv("SPONSOR_CHANNEL", "@RAMURECHANNEL")
+SPONSOR_CHANNEL = "@RAMURECHANNL"
 CONTACT_PATTERN = re.compile(r"(?i)(?:https?://|www\.|t\.me/|telegram\.me/|tg://|(?<![\w.])@[a-z][a-z0-9_]{3,}|(?<![a-z0-9-])(?:[a-z0-9-]+\.)+(?:com|net|org|io|me|co|ir|ru|fr|app|dev|info|biz)\b|(?<!\d)\d{7,}(?!\d))")
 CONTACT_BLOCK_STATES = {"anon_message","direct_message","set_alias","edit_alias","set_city","set_city_name","edit_city","edit_city_province","edit_city_name","set_bio","edit_bio","set_interests","edit_interests","edit_status","daily_answer","profile_lookup","compat_target"}
 
@@ -53,7 +53,7 @@ async def show_sponsor_gate(update, context, pending_args=None):
         context.user_data["pending_start_args"] = list(pending_args)
     await update.effective_message.reply_text(
         "🔒 برای استفاده از RAMURE، اول عضو کانال اسپانسر شو.\nبعد از عضویت، دکمه «عضو شدم» رو بزن تا دسترسی فعال بشه.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📢 عضویت در کانال RAMURE", url="https://t.me/RAMURECHANNEL")], [InlineKeyboardButton("✅ عضو شدم", callback_data="sponsor_check")]])
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📢 عضویت در کانال RAMURE", url="https://t.me/RAMURECHANNL")], [InlineKeyboardButton("✅ عضو شدم", callback_data="sponsor_check")]])
     )
 
 
