@@ -1697,7 +1697,7 @@ async def random_chat(update, context):
             try:
                 await context.bot.send_message(
                     uid,
-                    "🎲 یک هم‌صحبت پیدا شد! چت شروع شد.\\nبرای پایان چت، دکمه «🛑 قطع مکالمه» پایین صفحه رو بزن.",
+                    "🎲 یک هم‌صحبت پیدا شد! چت شروع شد.\nبرای پایان چت، دکمه «🛑 قطع مکالمه» پایین صفحه رو بزن.",
                     reply_markup=ACTIVE_HOME
                 )
                 await context.bot.send_message(
