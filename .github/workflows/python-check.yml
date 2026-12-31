@@ -22,3 +22,10 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m py_compile main.py
       - run: python -c "import asyncmy, telegram; print('imports ok')"
+      - name: Package bot files
+        run: zip ramure.zip main.py requirements.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ramure
+          path: ramure.zip
+          if-no-files-found: error
