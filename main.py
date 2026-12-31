@@ -1312,7 +1312,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.message.reply_text("متن پست باید بین ۱ تا ۴۰۹۶ کاراکتر باشه.")
                 return
             await p.execute("UPDATE users SET state='owner_post_buttons',state_data=$2 WHERE tg_id=$1", tg, value.strip())
-            await update.message.reply_text("حالا دکمه‌های شیشه‌ای رو وارد کن؛ هر دکمه در یک خط با این قالب:\nعنوان دکمه | https://t.me/RAMUREBOT?start=discover\n\nبرای چند دکمه، هرکدوم رو در یک خط بنویس. حداکثر ۸ دکمه.\nاگر دکمه نمی‌خوای بنویس: بدون دکمه\nبرای لغو: /cancel")
+            await update.message.reply_text("حالا دکمه‌های شیشه‌ای رو وارد کن؛ هر دکمه در یک خط با این قالب:\nعنوان دکمه | https://t.me/RAMUREBOT?start=discover\n\nبرای چند دکمه، هرکدوم رو در یک خط بنویس. حداکثر ۸ دکمه.\nاگر دکمه نمی‌خوای بنویس: بدون دکمه\nبرای لغو: «لغو»")
             return
         post_text = (u.get("state_data") or "").strip()
         buttons = []
@@ -2006,7 +2006,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("فقط مالک اجازه انتشار پست دارد.", show_alert=True); return
         await set_state(tg, "owner_post_text")
-        await q.message.reply_text("📢 متن پست کانال RAMURE رو بفرست.\n\nبعدش می‌تونی برای پست دکمه شیشه‌ای تعریف کنی. برای لغو، /cancel رو بزن.", reply_markup=ReplyKeyboardRemove())
+        await q.message.reply_text("📢 متن پست کانال RAMURE رو بفرست.\n\nبعدش می‌تونی برای پست دکمه شیشه‌ای تعریف کنی. برای لغو، «لغو» رو بفرست.", reply_markup=ReplyKeyboardRemove())
     elif data == "owner_receipts" or data.startswith("owner_receipts:"):
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("فقط مالک اجازه دسترسی دارد.", show_alert=True); return
