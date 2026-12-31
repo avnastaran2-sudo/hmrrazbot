@@ -128,8 +128,6 @@ CREATE TABLE IF NOT EXISTS daily_missions (
  reward INT NOT NULL DEFAULT 0, claimed TINYINT(1) DEFAULT 0, PRIMARY KEY(user_id,mission_day,mission_key),
  FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
-"""
-
 CREATE TABLE IF NOT EXISTS diamond_transactions (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, amount BIGINT NOT NULL,
  kind VARCHAR(40) NOT NULL, reference_key VARCHAR(120) NOT NULL UNIQUE, note VARCHAR(500) DEFAULT '',
@@ -149,6 +147,7 @@ CREATE TABLE IF NOT EXISTS diamond_topups (
  admin_id BIGINT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, reviewed_at DATETIME NULL,
  INDEX diamond_topups_status_idx(status,created_at), FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+"""
 
 
 def kb(rows):
@@ -285,7 +284,7 @@ def ton_price(diamonds):
 
 
 def fmt_ton(value):
-    return format(value, "f").rstrip("0").rstrip(".")
+    return format(value.normalize(), "f")
 
 
 async def add_diamonds(tg, amount, kind, reference_key, note=""):
@@ -612,19 +611,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("UPDATE users SET state=$2,state_data='' WHERE tg_id=$1", tg, "diamond_receipt:"+method+":"+str(amount))
         expected = format(rial_price(amount), ",")+" ریال" if method == "rial" else fmt_ton(ton_price(amount))+" TON"
         if method == "rial":
-            destination = "شماره کارت: "+(RIAL_CARD_NUMBER or "در تنظیمات هاست ثبت نشده")+"
-به نام: "+(RIAL_CARD_HOLDER or "—")
+            destination = "شماره کارت: "+(RIAL_CARD_NUMBER or "در تنظیمات هاست ثبت نشده")+"\\nبه نام: "+(RIAL_CARD_HOLDER or "—")
         else:
-            destination = "آدرس کیف پول TON:
-"+(TON_WALLET_ADDRESS or "در تنظیمات هاست ثبت نشده")
+            destination = "آدرس کیف پول TON:\\n"+(TON_WALLET_ADDRESS or "در تنظیمات هاست ثبت نشده")
         await update.message.reply_text(
-            "💎 تعداد: "+str(amount)+" الماس
-مبلغ دقیق: "+expected+"
-
-"+destination+
-            "
-
-بعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.",
+            "💎 تعداد: "+str(amount)+" الماس\\nمبلغ دقیق: "+expected+"\\n\\n"+destination+
+            "\\n\\nبعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.",
             reply_markup=ReplyKeyboardRemove()
         )
     elif state == "owner_transfer_public":
@@ -863,7 +855,7 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["skip_relay"] = True
         await save_topup_receipt(update, context, update.message.document.file_id, "document")
     else:
-        await update.message.reply_text("برای این بخش، فایل سندی دریافت نمی‌شه.", reply_markup=HOME)
+        return
 
 
 async def discover(update, context):
