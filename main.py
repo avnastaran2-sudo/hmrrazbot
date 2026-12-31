@@ -943,6 +943,7 @@ async def profile_text(tg):
     if not u or not u["alias"]:
         return "هنوز پروفایلت کامل نیست."
     return (f"👤 <b>{esc(u['alias'])}</b>\n"
+            f"🆔 شناسه RAMURE: <code>@{esc(u.get('public_id') or 'در حال ساخت')}</code>\n"
             f"🎂 سن: {u['age'] or 'ثبت نشده'}\n"
             f"📍 شهر: {esc(u['city'] or 'ثبت نشده')}\n"
             f"📝 درباره من: {esc(u['bio'] or '—')}\n"
