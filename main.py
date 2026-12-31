@@ -1008,7 +1008,12 @@ async def support_menu(update, context):
     for r in rows:
         buttons.append([("تیکت #"+str(r["id"])+" · "+("پاسخ داده شد" if r["status"]=="answered" else "در انتظار پاسخ"),"supportuser:"+str(r["id"]))])
     buttons.append([("🏠 منوی اصلی","home")])
-    await update.effective_message.reply_text("🎫 پشتیبانی RAMURE\nتیکت‌ها و پاسخ‌هایت در همین بخش باقی می‌مانند.",reply_markup=kb(buttons))
+    await update.effective_message.reply_text(
+        "🎫 پشتیبانی RAMURE\n\nاز این بخش برای گزارش مشکل، پرسیدن سؤال یا ارسال پیشنهاد استفاده کن. "
+        "برای هر پیام یک تیکت ساخته می‌شه و پاسخ مدیر رو می‌تونی همین‌جا پیگیری کنی.\n\n"
+        "وضعیت تیکت‌ها: «پاسخ داده شد» یعنی مدیر جواب داده؛ «در انتظار پاسخ» یعنی هنوز بررسی نشده.",
+        reply_markup=kb(buttons)
+    )
 
 async def bot_description(update, context):
     text=(
