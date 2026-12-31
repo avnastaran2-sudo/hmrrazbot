@@ -1131,7 +1131,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("شناسه حروفی RAMURE یا آیدی عددی تلگرام کاربر رو وارد کن.")
             return
         await p.execute("UPDATE users SET state='owner_transfer_amount',state_data=$2 WHERE tg_id=$1", tg, str(target["tg_id"]))
-        await update.message.reply_text("کاربر انتخاب شد.\\nآیدی عددی: "+str(target["tg_id"])+"\\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\\nحالا تعداد الماس رو وارد کن.")
+        await update.message.reply_text("کاربر انتخاب شد.\nآیدی عددی: "+str(target["tg_id"])+"\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\nحالا تعداد الماس رو وارد کن.")
     elif state == "owner_transfer_amount":
         if tg != OWNER_ID:
             await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
@@ -1160,7 +1160,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
         target = await get_user(target_id)
         balance = await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", target_id)
-        await update.message.reply_text(str(amount)+" الماس برای کاربر ثبت شد.\\nآیدی عددی: "+str(target_id)+"\\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\\nموجودی فعلی: "+str(balance), reply_markup=HOME)
+        await update.message.reply_text(str(amount)+" الماس برای کاربر ثبت شد.\nآیدی عددی: "+str(target_id)+"\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\nموجودی فعلی: "+str(balance), reply_markup=HOME)
         try:
             await context.bot.send_message(target_id, "💎 "+str(amount)+" الماس از طرف مالک به حسابت اضافه شد.")
         except Exception:
