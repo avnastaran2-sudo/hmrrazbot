@@ -150,20 +150,6 @@ CREATE TABLE IF NOT EXISTS support_ticket_messages (
  sender_role VARCHAR(12) NOT NULL, body TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
  INDEX support_messages_idx(ticket_id,id), FOREIGN KEY(ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
-CREATE TABLE IF NOT EXISTS support_tickets (
- id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL,
- status VARCHAR(20) NOT NULL DEFAULT 'open',
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
- INDEX support_user_idx(user_id,updated_at),
- FOREIGN KEY(user_id) REFERENCES users(tg_id) ON DELETE CASCADE
-) ENGINE=InnoDB;
-CREATE TABLE IF NOT EXISTS support_ticket_messages (
- id BIGINT AUTO_INCREMENT PRIMARY KEY, ticket_id BIGINT NOT NULL, sender_id BIGINT NOT NULL,
- sender_role VARCHAR(12) NOT NULL, body TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- INDEX support_messages_idx(ticket_id,id),
- FOREIGN KEY(ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE
-) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS diamond_topups (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, public_id VARCHAR(16), method VARCHAR(10) NOT NULL,
  amount_diamonds BIGINT NOT NULL, amount_ton DECIMAL(20,8) NULL, amount_rial BIGINT NULL,
@@ -1264,6 +1250,8 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await confession_board(update,context)
     elif data=="support_menu":
         await support_menu(update,context)
+    elif data=="home":
+        await q.message.reply_text("منوی اصلی RAMURE",reply_markup=HOME)
     elif data=="support_new":
         await set_state(tg,"support_new")
         await q.message.reply_text("پیامت رو برای پشتیبانی بنویس. آیدی عددی و شناسه RAMURE فقط برای مدیران نمایش داده می‌شه.",reply_markup=ReplyKeyboardRemove())
