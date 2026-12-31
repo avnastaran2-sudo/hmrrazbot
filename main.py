@@ -1805,37 +1805,54 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         nav.append(("↩️ پنل مالک","owner_panel"))
         await asyncio.sleep(1.05)
         await q.message.reply_text("آرشیو تیکت‌ها · "+str(offset+1)+" تا "+str(min(offset+5,total))+" از "+str(total),reply_markup=kb([nav]))
-    elif data == "owner_vip_orders":
+    elif data == "owner_vip_orders" or data.startswith("owner_vip_orders:"):
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("فقط مالک اجازه دسترسی دارد.",show_alert=True); return
-        rows=await p.fetch("SELECT id,user_id,public_id,plan_code,method,amount_rial,amount_stars,amount_ton FROM vip_orders WHERE status='pending' ORDER BY id DESC LIMIT 20")
+        offset=max(0,int(data.split(":",1)[1])) if ":" in data and data.split(":",1)[1].isdigit() else 0
+        total=int(await p.fetchval("SELECT COUNT(*) FROM vip_orders WHERE status='pending'") or 0)
+        rows=await p.fetch("SELECT id,user_id,public_id,plan_code,method,amount_rial,amount_stars,amount_ton FROM vip_orders WHERE status='pending' ORDER BY id DESC LIMIT 5 OFFSET $1",offset)
         if not rows:
-            await q.message.reply_text("سفارش VIP در انتظار بررسی وجود ندارد.",reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
-        for row in rows:
-            await q.message.reply_text("👑 سفارش VIP #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+"\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\nپلن: "+str(row["plan_code"])+" · روش: "+str(row["method"])+"\nریال: "+str(row["amount_rial"])+" · Stars: "+str(row["amount_stars"])+" · TON: "+str(row["amount_ton"]),
+            await q.message.reply_text("سفارش VIP در این صفحه وجود ندارد.",reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
+        for row_index,row in enumerate(rows):
+            if row_index: await asyncio.sleep(1.05)
+            await q.message.reply_text("👑 سفارش VIP #"+str(row["id"])+"\\nآیدی عددی: "+str(row["user_id"])+"\\nآیدی RAMURE: @"+str(row["public_id"] or "—")+"\\nپلن: "+str(row["plan_code"])+" · روش: "+str(row["method"])+"\\nریال: "+str(row["amount_rial"])+" · Stars: "+str(row["amount_stars"])+" · TON: "+str(row["amount_ton"]),
                 reply_markup=kb([[("تأیید","vipapprove:"+str(row["id"])),("رد","vipreject:"+str(row["id"]))]]))
+        nav=[]
+        if offset>0: nav.append(("⬅️ قبلی","owner_vip_orders:"+str(max(0,offset-5))))
+        if offset+5<total: nav.append(("بعدی ➡️","owner_vip_orders:"+str(offset+5)))
+        nav.append(("↩️ پنل مالک","owner_panel"))
+        await asyncio.sleep(1.05)
+        await q.message.reply_text("سفارش‌های VIP · "+str(offset+1)+" تا "+str(min(offset+5,total))+" از "+str(total),reply_markup=kb([nav]))
     elif data == "diamond_transfer":
         if tg != OWNER_ID:
             await q.message.reply_text("فقط مالک اجازه انتقال موجودی داره.")
             return
         await set_state(tg, "owner_transfer_public")
-        await q.message.reply_text("شناسه عمومی کاربر رو وارد کن (مثلاً HR12AB34).", reply_markup=ReplyKeyboardRemove())
-    elif data == "diamond_topups":
-        if tg != OWNER_ID:
-            await q.message.reply_text("فقط مالک اجازه بررسی پرداخت داره.")
-            return
-        rows = await p.fetch("SELECT id,user_id,public_id,method,amount_diamonds,amount_ton,amount_rial FROM diamond_topups WHERE status='pending' ORDER BY id DESC LIMIT 20")
+        await q.message.reply_text("شناسه حروفی RAMURE یا آیدی عددی تلگرام کاربر رو وارد کن.", reply_markup=ReplyKeyboardRemove())
+    elif data == "diamond_topups" or data.startswith("diamond_topups:"):
+        if not OWNER_ID or tg != OWNER_ID:
+            await q.message.reply_text("فقط مالک اجازه بررسی پرداخت داره."); return
+        offset=max(0,int(data.split(":",1)[1])) if ":" in data and data.split(":",1)[1].isdigit() else 0
+        total=int(await p.fetchval("SELECT COUNT(*) FROM diamond_topups WHERE status='pending'") or 0)
+        rows=await p.fetch("SELECT id,user_id,public_id,method,amount_diamonds,amount_ton,amount_rial FROM diamond_topups WHERE status='pending' ORDER BY id DESC LIMIT 5 OFFSET $1",offset)
         if not rows:
-            await q.message.reply_text("درخواست شارژ در انتظار بررسی وجود نداره.")
-        for row in rows:
-            expected = format(row["amount_rial"], ",")+" ریال" if row["method"] == "rial" else fmt_ton(row["amount_ton"])+" TON"
+            await q.message.reply_text("درخواست شارژ در این صفحه وجود نداره.",reply_markup=kb([[("↩️ پنل مالک","owner_panel")]])); return
+        for row_index,row in enumerate(rows):
+            if row_index: await asyncio.sleep(1.05)
+            expected=format(row["amount_rial"],",")+" ریال" if row["method"]=="rial" else fmt_ton(row["amount_ton"])+" TON"
             await q.message.reply_text(
-                "درخواست #"+str(row["id"])+"\nآیدی عددی: "+str(row["user_id"])+
-                "\nشناسه: @"+str(row["public_id"] or "—")+"\nتعداد: "+str(row["amount_diamonds"])+
-                " الماس\nمبلغ محاسبه‌شده: "+expected+
-                "\nرسید در پیام جداگانه‌ای که هنگام ثبت درخواست برای مالک ارسال شده نمایش داده شده.",
-                reply_markup=kb([[("تأیید", "topupapprove:"+str(row["id"])),("رد", "topupreject:"+str(row["id"]))]])
+                "درخواست #"+str(row["id"])+"\\nآیدی عددی: "+str(row["user_id"])+
+                "\\nشناسه RAMURE: @"+str(row["public_id"] or "—")+"\\nتعداد: "+str(row["amount_diamonds"])+
+                " الماس\\nمبلغ محاسبه‌شده: "+expected+
+                "\\nرسید در آرشیو رسیدها یا پیام ارسال‌شده به مالک قابل مشاهده است.",
+                reply_markup=kb([[("تأیید","topupapprove:"+str(row["id"])),("رد","topupreject:"+str(row["id"]))]])
             )
+        nav=[]
+        if offset>0: nav.append(("⬅️ قبلی","diamond_topups:"+str(max(0,offset-5))))
+        if offset+5<total: nav.append(("بعدی ➡️","diamond_topups:"+str(offset+5)))
+        nav.append(("↩️ پنل مالک","owner_panel"))
+        await asyncio.sleep(1.05)
+        await q.message.reply_text("شارژهای در انتظار · "+str(offset+1)+" تا "+str(min(offset+5,total))+" از "+str(total),reply_markup=kb([nav]))
     elif data.startswith("topupapprove:") or data.startswith("topupreject:"):
         if tg != OWNER_ID:
             await q.answer("فقط مالک اجازه بررسی پرداخت داره.", show_alert=True)
