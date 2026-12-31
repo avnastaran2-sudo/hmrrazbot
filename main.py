@@ -1167,6 +1167,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     value = (update.message.text or "").strip()
     if not value:
         return
+    if context.user_data.pop("skip_broadcast_capture", False):
+        return
     if state == "owner_broadcast_time" and tg == OWNER_ID and OWNER_ID:
         if value in ("لغو","انصراف"):
             await reset_section_state(tg)
@@ -2878,6 +2880,7 @@ async def capture_owner_broadcast(update: Update, context: ContextTypes.DEFAULT_
     if not message or not user or user.id != OWNER_ID or not OWNER_ID: return
     u=await get_user(user.id)
     if not u or u.get("state") != "owner_broadcast_content": return
+    context.user_data["skip_broadcast_capture"]=True
     if message.text and message.text.strip() in ("لغو","انصراف"):
         await reset_section_state(user.id); await message.reply_text("ارسال همگانی لغو شد.",reply_markup=HOME); return
     p=await db()
