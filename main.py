@@ -305,6 +305,44 @@ async def db():
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS vip_until DATETIME NULL"
                 ]:
                     await cur.execute(migration)
+                # Backfill records created before the owner archive was introduced.
+                await cur.execute("""
+                    INSERT INTO owner_archive(record_type,user_id,public_id,reference_id,details,file_id,file_type,created_at)
+                    SELECT 'diamond_receipt',d.user_id,d.public_id,d.id,
+                           CONCAT('شارژ الماس · روش: ',d.method,' · تعداد: ',d.amount_diamonds,
+                                  ' · ریال: ',COALESCE(d.amount_rial,''),' · TON: ',COALESCE(d.amount_ton,'')),
+                           d.receipt_file_id,d.receipt_type,d.created_at
+                    FROM diamond_topups d
+                    WHERE NOT EXISTS (SELECT 1 FROM owner_archive a
+                                      WHERE a.record_type='diamond_receipt' AND a.reference_id=d.id)
+                """)
+                await cur.execute("""
+                    INSERT INTO owner_archive(record_type,user_id,public_id,reference_id,details,file_id,file_type,created_at)
+                    SELECT 'vip_receipt',v.user_id,v.public_id,v.id,
+                           CONCAT('رسید VIP · روش: ',v.method,' · پلن: ',v.plan_code,
+                                  ' · مبلغ ریالی: ',v.amount_rial,' · Stars: ',v.amount_stars,' · TON: ',v.amount_ton),
+                           v.receipt_file_id,v.receipt_type,v.created_at
+                    FROM vip_orders v
+                    WHERE v.receipt_file_id IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM owner_archive a
+                                      WHERE a.record_type='vip_receipt' AND a.reference_id=v.id)
+                """)
+                await cur.execute("""
+                    INSERT INTO owner_archive(record_type,user_id,public_id,reference_id,details,created_at)
+                    SELECT CASE WHEN m.sender_role='admin' THEN 'ticket_reply' ELSE 'ticket_message' END,
+                           t.user_id,u.public_id,m.ticket_id,
+                           CONCAT(CASE WHEN m.sender_role='admin' THEN 'پاسخ مدیر: ' ELSE 'پیام تیکت: ' END,m.body),
+                           m.created_at
+                    FROM support_ticket_messages m
+                    JOIN support_tickets t ON t.id=m.ticket_id
+                    LEFT JOIN users u ON u.tg_id=t.user_id
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM owner_archive a
+                        WHERE a.reference_id=m.ticket_id
+                          AND a.record_type=CASE WHEN m.sender_role='admin' THEN 'ticket_reply' ELSE 'ticket_message' END
+                          AND a.details=CONCAT(CASE WHEN m.sender_role='admin' THEN 'پاسخ مدیر: ' ELSE 'پیام تیکت: ' END,m.body)
+                    )
+                """)
     return pool
 
 async def get_user(tg):
