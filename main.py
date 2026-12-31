@@ -1300,7 +1300,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             direct_item = await p.fetchrow("INSERT INTO inbox(owner,sender,body,kind) VALUES($1,$2,$3,'direct') RETURNING id", target, tg, value[:3000])
             await update.message.reply_text("پیامت به‌صورت مستقیم ارسال شد."+(" به‌دلیل دسترسی ویژه یا VIP الماسی کسر نشد." if vip_free else " ۱ الماس مصرف شد."), reply_markup=HOME)
             try:
-                await context.bot.send_message(target, f"✉️ دایرکت جدید:\\n\\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
+                await context.bot.send_message(target, f"✉️ دایرکت جدید:\n\n{esc(value[:3000])}", parse_mode=ParseMode.HTML,
                     reply_markup=kb([[("↩️ پاسخ", "replyin:"+str(direct_item["id"]))]]))
             except Exception:
                 log.warning("Could not deliver direct message to %s", target)
@@ -2312,7 +2312,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data.startswith("guessreveal:"):
         target=await get_user(int(data.split(":")[1]))
         if target and not target["hidden"]:
-            await q.message.reply_text(f"🎭 این پروفایل متعلق به {esc(target['alias'])} (@{esc(target['public_id'])}) بود.",parse_mode=ParseMode.HTML)
+            await q.message.reply_text(f"🎭 این پروفایل متعلق به {esc(target['alias'])} بود.",parse_mode=ParseMode.HTML)
     elif data == "psy_start":
         context.user_data["psy_score"]=0
         await personality_question(update,context,0)
@@ -2451,7 +2451,7 @@ async def footprint(update,context):
     await update.effective_message.reply_text(f"🕵️ <b>آمار و ردپای پروفایل</b>\n\n👁 بازدیدها: {views}\n👥 بازدیدکننده‌های متفاوت: {visitors}\n❤️ پسندها: {likes}\n\nهویت بازدیدکننده‌ها نمایش داده نمی‌شه.",parse_mode=ParseMode.HTML,reply_markup=kb([[("🏠 منوی اصلی","home")]]))
 async def leaderboard(update,context):
     p=await db(); rows=await p.fetch("SELECT alias,public_id,points FROM users WHERE alias IS NOT NULL AND hidden=0 ORDER BY points DESC,online_at DESC LIMIT 10")
-    lines=[f"{i+1}. {esc(x['alias'])} · @{esc(x['public_id'])} — {x['points']} امتیاز" for i,x in enumerate(rows)]
+    lines=[f"{i+1}. {esc(x['alias'])} — {x['points']} امتیاز" for i,x in enumerate(rows)]
     await update.effective_message.reply_text("🏆 برترین اعضای RAMURE\n\n"+("\n".join(lines) if lines else "هنوز امتیازی ثبت نشده."),parse_mode=ParseMode.HTML,reply_markup=kb([[("🎯 مأموریت‌های روزانه","missions")],[("🏠 منو","home")]]))
 async def missions_menu(update,context):
     tg=update.effective_user.id; p=await db()
