@@ -1128,10 +1128,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         target = await resolve_user_ref(value)
         if not target:
-            await update.message.reply_text("شناسه عمومی معتبر مثل HR12AB34 رو وارد کن.")
+            await update.message.reply_text("شناسه حروفی RAMURE یا آیدی عددی تلگرام کاربر رو وارد کن.")
             return
         await p.execute("UPDATE users SET state='owner_transfer_amount',state_data=$2 WHERE tg_id=$1", tg, str(target["tg_id"]))
-        await update.message.reply_text("کاربر @"+str(target.get("public_id") or "—")+" انتخاب شد. تعداد الماس رو وارد کن.")
+        await update.message.reply_text("کاربر انتخاب شد.\\nآیدی عددی: "+str(target["tg_id"])+"\\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\\nحالا تعداد الماس رو وارد کن.")
     elif state == "owner_transfer_amount":
         if tg != OWNER_ID:
             await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
@@ -1160,7 +1160,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
         target = await get_user(target_id)
         balance = await p.fetchval("SELECT diamonds FROM users WHERE tg_id=$1", target_id)
-        await update.message.reply_text(str(amount)+" الماس برای @"+str(target.get("public_id") or "—")+" ثبت شد. موجودی فعلی: "+str(balance), reply_markup=HOME)
+        await update.message.reply_text(str(amount)+" الماس برای کاربر ثبت شد.\\nآیدی عددی: "+str(target_id)+"\\nشناسه RAMURE: @"+str(target.get("public_id") or "—")+"\\nموجودی فعلی: "+str(balance), reply_markup=HOME)
         try:
             await context.bot.send_message(target_id, "💎 "+str(amount)+" الماس از طرف مالک به حسابت اضافه شد.")
         except Exception:
@@ -1785,6 +1785,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if offset>0: nav.append(("⬅️ قبلی","owner_receipts:"+str(max(0,offset-5))))
         if offset+5<total: nav.append(("بعدی ➡️","owner_receipts:"+str(offset+5)))
         nav.append(("↩️ پنل مالک","owner_panel"))
+        await asyncio.sleep(1.05)
         await q.message.reply_text("آرشیو رسیدها · "+str(offset+1)+" تا "+str(min(offset+5,total))+" از "+str(total),reply_markup=kb([nav]))
     elif data == "owner_tickets" or data.startswith("owner_tickets:"):
         if not OWNER_ID or tg != OWNER_ID:
@@ -1802,6 +1803,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if offset>0: nav.append(("⬅️ قبلی","owner_tickets:"+str(max(0,offset-5))))
         if offset+5<total: nav.append(("بعدی ➡️","owner_tickets:"+str(offset+5)))
         nav.append(("↩️ پنل مالک","owner_panel"))
+        await asyncio.sleep(1.05)
         await q.message.reply_text("آرشیو تیکت‌ها · "+str(offset+1)+" تا "+str(min(offset+5,total))+" از "+str(total),reply_markup=kb([nav]))
     elif data == "owner_vip_orders":
         if not OWNER_ID or tg != OWNER_ID:
