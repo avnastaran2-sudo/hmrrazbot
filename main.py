@@ -891,7 +891,7 @@ async def ensure_user(tg):
     await add_diamonds(tg, 20, "welcome", "welcome:"+str(tg), "هدیه یک‌باره ورود")
     return bool(created)
 
-async def send_home(update, text="🌙 <b>به RAMURE خوش اومدی</b>\n\n🖤 اینجا فضایی برای آشنایی، گفت‌وگو و سرگرمیه؛ جایی که می‌تونی آدم‌ها رو فراتر از اسم‌ها و ظاهرها بشناسی.\n\n🛡 <b>حریم خصوصی</b>\nبرای ارتباط لازم نیست آیدی یا اطلاعات شخصی تلگرامت رو در اختیار دیگران بذاری.\n\n✨ <b>شروع کن</b>\nیک اسم مستعار انتخاب کن و پروفایلت رو بساز. آماده‌ای؟"):
+async def send_home(update, text="🌙 <b>خوش برگشتی به RAMURE</b>\n\n🖤 دوباره اینجایی؛ آماده‌ای برای کشف آدم‌های جدید، گفت‌وگو و تجربه‌های تازه؟\n\n✨ از منوی اصلی، بخش موردنظرت رو انتخاب کن و ادامه بده."):
     target = update.effective_message
     await target.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=HOME)
 
