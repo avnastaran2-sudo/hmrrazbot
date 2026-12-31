@@ -43,9 +43,9 @@ async function start(env, chatId, from, arg) {
   }
   if (!u.alias) {
     await setState(env,from.id,"set_alias");
-    return send(env,chatId,"به همراز خوش اومدی 🌙\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.");
+    return send(env,chatId,"به RAMURE خوش اومدی 🌙\nبرای شروع، یه اسم مستعار انتخاب کن. نام واقعی یا آیدی تلگرامت نمایش داده نمی‌شه.");
   }
-  return send(env,chatId,"به همراز خوش برگشتی 🌙", {reply_markup:HOME});
+  return send(env,chatId,"به RAMURE خوش برگشتی 🌙", {reply_markup:HOME});
 }
 
 async function discover(env,chatId,fromId) {
@@ -137,14 +137,14 @@ async function onMessage(env,m) {
   if (state.startsWith("report:")) {
     await env.DB.prepare("INSERT INTO reports(reporter,reported,reason,created_at) VALUES(?,?,?,?)").bind(id,Number(state.split(":")[1]),text.slice(0,500),Date.now()).run();
     await env.DB.prepare("UPDATE users SET state='' WHERE tg_id=?").bind(id).run();
-    return send(env,chatId,"گزارشت ثبت شد. ممنون که کمک می‌کنی همراز امن بمونه.",{reply_markup:HOME});
+    return send(env,chatId,"گزارشت ثبت شد. ممنون که کمک می‌کنی RAMURE امن بمونه.",{reply_markup:HOME});
   }
   return relay(env,m,u);
 }
 
 async function relay(env,m,u) {
   const chat=await env.DB.prepare("SELECT * FROM chats WHERE active=1 AND (user1=? OR user2=?) ORDER BY id DESC LIMIT 1").bind(m.from.id,m.from.id).first();
-  if (!chat) return send(env,m.chat.id,"هنوز وارد چتی نشدی. از منوی همراز «پیدا کردن آدم‌ها» رو انتخاب کن.",{reply_markup:HOME});
+  if (!chat) return send(env,m.chat.id,"هنوز وارد چتی نشدی. از منوی RAMURE «پیدا کردن آدم‌ها» رو انتخاب کن.",{reply_markup:HOME});
   const other=chat.user1===m.from.id?chat.user2:chat.user1;
   const blocked=await env.DB.prepare("SELECT 1 FROM blocks WHERE (blocker=? AND blocked=?) OR (blocker=? AND blocked=?)").bind(m.from.id,other,other,m.from.id).first();
   if (blocked) {
@@ -171,7 +171,7 @@ async function onCallback(env,q) {
   const id=q.from.id, chatId=q.message.chat.id, data=q.data;
   await answer(env,q.id);
   const u=await ensure(env,id);
-  if (data==="home") return send(env,chatId,"منوی اصلی همراز 🌙",{reply_markup:HOME});
+  if (data==="home") return send(env,chatId,"منوی اصلی RAMURE 🌙",{reply_markup:HOME});
   if (data==="profile") return send(env,chatId,profileText(u),{parse_mode:"HTML",reply_markup:kb([[["✏️ ویرایش","editprofile"]]])});
   if (data==="editprofile") return send(env,chatId,"کدوم بخش رو تغییر بدیم؟",{reply_markup:kb([[["اسم","edit:alias"],["شهر","edit:city"]],[["بیو","edit:bio"],["علایق","edit:interests"]],[["عکس پروفایل","edit:photo"]]])});
   if (data.startsWith("edit:")) {
@@ -252,7 +252,7 @@ async function onCallback(env,q) {
 export default {
   async fetch(request,env) {
     const url=new URL(request.url);
-    if (url.pathname==="/health") return new Response("Hamraz is alive");
+    if (url.pathname==="/health") return new Response("RAMURE is alive");
     if (url.pathname!=="/telegram" || request.method!=="POST") return new Response("Not found",{status:404});
     if (request.headers.get("X-Telegram-Bot-Api-Secret-Token")!==env.WEBHOOK_SECRET) return new Response("Unauthorized",{status:401});
     let update;
