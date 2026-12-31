@@ -635,6 +635,14 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     value = (update.message.text or "").strip()
     if not value:
         return
+    section_by_button = {
+        "💌 پیام ناشناس": "anonymous", "🌐 RAMUREgram": "gram",
+        "👤 پروفایل من": "profile", "⚙️ تنظیمات": "settings",
+        "🎫 پشتیبانی": "support", "💎 موجودی": "diamonds",
+        "🔎 پیدا کردن آدم‌ها": "gram"
+    }
+    if value in section_by_button:
+        context.user_data["current_section"] = section_by_button[value]
     if value == "🏠 منوی اصلی":
         await reset_section_state(tg)
         context.user_data["skip_relay"] = True
