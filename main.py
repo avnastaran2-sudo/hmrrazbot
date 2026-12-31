@@ -42,7 +42,7 @@ def contains_external_contact(value):
 async def sponsor_member(bot, user_id):
     try:
         member = await bot.get_chat_member(chat_id=SPONSOR_CHANNEL, user_id=user_id)
-        return member.status in ("member", "administrator", "creator")
+        return member.status in ("member", "administrator", "creator") or (member.status == "restricted" and bool(getattr(member, "is_member", False)))
     except Exception:
         log.exception("Sponsor channel membership check failed for user %s", user_id)
         return False
@@ -995,6 +995,8 @@ def esc(s):
     return escape(str(s or ""))
 
 async def profile(update, context):
+    if not await require_sponsor(update, context):
+        return
     u = await get_user(update.effective_user.id)
     if not u or not u["alias"]:
         await update.effective_message.reply_text("اول با /start پروفایلت رو بساز.")
@@ -1695,6 +1697,8 @@ async def random_chat(update, context):
         await update.effective_message.reply_text("⏳ وارد صف شدی؛ به محض پیدا شدن یک نفر وصل می‌شی.",reply_markup=kb([[("❌ خروج از صف","random_cancel")]]))
 
 async def owner_panel(update, context):
+    if not await require_sponsor(update, context):
+        return
     tg=update.effective_user.id
     if not OWNER_ID or tg != OWNER_ID:
         await update.effective_message.reply_text("این بخش فقط برای مالک اصلیه."); return
@@ -2404,6 +2408,8 @@ async def end_chat(update, context):
     except Exception: pass
 
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await require_sponsor(update, context):
+        return
     await update.message.reply_text(f"آیدی عددی تلگرامت:\n<code>{update.effective_user.id}</code>", parse_mode=ParseMode.HTML)
 
 
