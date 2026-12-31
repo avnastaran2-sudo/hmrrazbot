@@ -2504,7 +2504,7 @@ async def whisper_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.inline_query
     if not query:
         return
-    match = re.fullmatch(r"(?s)(.{1,500}?)\\s+@(\\d{5,20})", (query.query or "").strip())
+    match = re.fullmatch(r"(?s)(.{1,500}?)\s+@(\d{5,20})", (query.query or "").strip())
     if not match:
         hint = InlineQueryResultArticle(
             id="whisper-help",
@@ -2581,7 +2581,9 @@ async def whisper_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     if not row:
         return
-    await p.execute("UPDATE whisper_queue SET status='sending' WHERE token=$1 AND status='pending'", chosen.result_id)
+    claimed = await p.execute("UPDATE whisper_queue SET status='sending' WHERE token=$1 AND status='pending'", chosen.result_id)
+    if claimed != 1:
+        return
     try:
         if not await sponsor_member(context.bot, int(row["target_id"])):
             await context.bot.send_message(sender_id, "نجوا ارسال نشد؛ گیرنده باید عضو کانال RAMURE باشد.")
