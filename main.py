@@ -829,6 +829,7 @@ async def diamond_add_menu(update, context):
         reply_markup=kb([[("💠 پرداخت با TON", "topup:ton")],
                          [("💳 پرداخت ریالی", "topup:rial")],
                          [("⭐ پرداخت با استارز", "topup:stars")],
+                         [("❌ لغو عملیات شارژ", "topup_cancel")],
                          [("↩️ بازگشت به کیف الماس", "diamonds")],
                          [("🏠 منوی اصلی", "home")]])
     )
@@ -1294,6 +1295,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await end_chat(update, context)
             return
     p = await db()
+    if value.strip().lower() in ("لغو", "انصراف", "/cancel") and state.startswith(("diamond_amount_", "diamond_receipt:")):
+        await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+        await update.message.reply_text("❌ عملیات شارژ لغو شد؛ هیچ مبلغ یا الماسی ثبت نشد.", reply_markup=HOME)
+        return
     if state == "diamond_amount_stars":
         if not value.isdigit() or int(value) < 30:
             await update.message.reply_text("تعداد باید عدد صحیح و حداقل ۳۰ الماس باشه.")
@@ -1334,7 +1339,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "💎 تعداد: "+str(amount)+" الماس\nمبلغ دقیق: "+expected+"\n\n"+destination+
             "\n\nبعد از پرداخت، تصویر یا فایل رسید رو همین‌جا بفرست.",
-            reply_markup=ReplyKeyboardRemove()
+            reply_markup=kb([[("❌ لغو درخواست شارژ", "topup_cancel")]])
         )
     elif state in ("owner_post_text", "owner_post_buttons"):
         if tg != OWNER_ID or not OWNER_ID:
@@ -2027,15 +2032,24 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await diamond_add_menu(update, context)
     elif data == "diamond_referral":
         await diamond_referral_menu(update, context)
+    elif data == "topup_cancel":
+        current = await get_user(tg)
+        current_state = (current or {}).get("state") or ""
+        if current_state.startswith(("diamond_amount_", "diamond_receipt:")):
+            await p.execute("UPDATE users SET state='',state_data='' WHERE tg_id=$1", tg)
+            await q.answer("درخواست شارژ لغو شد.")
+            await q.message.reply_text("❌ عملیات شارژ لغو شد؛ هیچ مبلغ یا الماسی ثبت نشد.", reply_markup=HOME)
+        else:
+            await q.answer("درخواست فعالی برای لغو وجود نداره.", show_alert=True)
     elif data == "topup:ton":
         await set_state(tg, "diamond_amount_ton")
-        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). مبلغ TON خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). مبلغ TON خودکار محاسبه می‌شه.", reply_markup=kb([[("❌ لغو", "topup_cancel")]]))
     elif data == "topup:rial":
         await set_state(tg, "diamond_amount_rial")
-        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). مبلغ ریالی خودکار محاسبه می‌شه.", reply_markup=ReplyKeyboardRemove())
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). مبلغ ریالی خودکار محاسبه می‌شه.", reply_markup=kb([[("❌ لغو", "topup_cancel")]]))
     elif data == "topup:stars":
         await set_state(tg, "diamond_amount_stars")
-        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). هر الماس = ۱ استارز؛ فاکتور پرداخت تلگرام برات ارسال می‌شه.", reply_markup=ReplyKeyboardRemove())
+        await q.message.reply_text("تعداد الماس موردنظرت رو وارد کن (حداقل ۳۰). هر الماس = ۱ استارز؛ فاکتور پرداخت تلگرام برات ارسال می‌شه.", reply_markup=kb([[("❌ لغو", "topup_cancel")]]))
     elif data == "owner_panel":
         if not OWNER_ID or tg != OWNER_ID:
             await q.answer("این بخش فقط برای مالک اصلیه.", show_alert=True); return
